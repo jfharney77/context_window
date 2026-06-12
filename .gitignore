@@ -1,0 +1,12 @@
+# Secrets
+.env
+!.env.example
+
+# Python backend
+__pycache__/
+*.pyc
+.venv/
+
+# Node frontend
+node_modules/
+dist/
