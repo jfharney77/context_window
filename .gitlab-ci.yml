@@ -1,0 +1,62 @@
+stages:
+  - validate
+  - deploy
+
+validate-frontend:
+  stage: validate
+  image: node:20
+  script:
+    - cd frontend
+    - npm ci
+    - npm run build
+  artifacts:
+    paths:
+      - frontend/dist/
+    expire_in: 1 hour
+
+validate-backend:
+  stage: validate
+  image: python:3.12-slim
+  script:
+    - cd backend
+    - pip install -r requirements.txt -q
+    - python -c "import main; print('Backend import OK')"
+
+.railway-auth: &railway-auth
+  - npm install -g @railway/cli
+  - mkdir -p ~/.railway
+  - |
+    cat > ~/.railway/config.json <<EOF
+    {
+      "projects": {},
+      "user": {
+        "token": null,
+        "accessToken": "$RAILWAY_ACCESS_TOKEN",
+        "refreshToken": "$RAILWAY_REFRESH_TOKEN",
+        "tokenExpiresAt": 9999999999
+      },
+      "linkedFunctions": null
+    }
+    EOF
+  - railway whoami
+
+deploy-backend:
+  stage: deploy
+  image: node:20
+  needs: [validate-backend]
+  script:
+    - *railway-auth
+    - railway up --service context-window-backend --environment production --project $RAILWAY_PROJECT_ID
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+deploy-frontend:
+  stage: deploy
+  image: node:20
+  needs: [validate-frontend]
+  script:
+    - *railway-auth
+    - rm -rf frontend/dist
+    - railway up --service context-window-frontend --environment production --project $RAILWAY_PROJECT_ID
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
