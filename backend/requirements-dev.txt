@@ -1,0 +1,4 @@
+# Test-only dependencies (not needed to run the server).
+# httpx is already a runtime dep of starlette's TestClient.
+pytest
+httpx

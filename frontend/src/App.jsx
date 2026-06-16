@@ -7,6 +7,7 @@ const CATEGORY_META = {
   tool_call: { label: 'AI tool calls', color: '#f59e0b' },
   tool_result: { label: 'Tool results', color: '#ef4444' },
   other: { label: 'Other', color: '#6b7280' },
+  summary: { label: 'Summary block', color: '#ec4899' },
   free: { label: 'Free space', color: '#1f2937' },
 }
 
@@ -24,6 +25,9 @@ export default function App() {
   const [detail, setDetail] = useState(null) // full message + token_list
   const [showTokens, setShowTokens] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [keepLastN, setKeepLastN] = useState(4)
+  const [thresholdPct, setThresholdPct] = useState(80)
+  const [compaction, setCompaction] = useState(null)
 
   async function load(p) {
     setLoading(true)
@@ -40,11 +44,27 @@ export default function App() {
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || res.statusText)
       setState(data)
+      setCompaction(null)
     } catch (e) {
       setError(e.message)
       setState(null)
     } finally {
       setLoading(false)
+    }
+  }
+
+  async function runCompaction(keep, threshold) {
+    try {
+      const res = await fetch('/api/compact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keep_last_n: keep, threshold_pct: threshold }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || res.statusText)
+      setCompaction(data)
+    } catch (e) {
+      setError(e.message)
     }
   }
 
@@ -117,7 +137,10 @@ export default function App() {
               <span className="k">Free</span> {fmt(state.free_tokens)}
             </div>
             <div>
-              <span className="k">Tokenizer</span> {state.tokenizer}
+              <span className="k">Tokenizer</span>{' '}
+              <span className={state.tokenizer_approximate ? 'approx' : ''}>
+                {state.tokenizer}
+              </span>
             </div>
             {state.tools?.length > 0 && (
               <div>
@@ -168,6 +191,108 @@ export default function App() {
                 )
               })}
             </div>
+          </section>
+
+          <section className="compaction">
+            <h2>Compaction preview — what a refresh reclaims</h2>
+            <p className="hint">
+              Simulate a context refresh: keep the system prompt and the last N messages,
+              collapse the older middle into one summary block.
+            </p>
+            <div className="controls">
+              <label>
+                Keep last <strong>{keepLastN}</strong> messages
+                <input
+                  type="range"
+                  min="0"
+                  max={state.messages.length}
+                  value={keepLastN}
+                  onChange={(e) => setKeepLastN(Number(e.target.value))}
+                />
+              </label>
+              <label>
+                Compact at <strong>{thresholdPct}%</strong> full
+                <input
+                  type="range"
+                  min="10"
+                  max="100"
+                  value={thresholdPct}
+                  onChange={(e) => setThresholdPct(Number(e.target.value))}
+                />
+              </label>
+              <button type="button" onClick={() => runCompaction(keepLastN, thresholdPct)}>
+                Simulate refresh
+              </button>
+            </div>
+
+            {compaction && (
+              <>
+                <div className={`compact-status ${compaction.triggered ? 'hot' : ''}`}>
+                  {compaction.triggered
+                    ? `Window is ${compaction.before.pct_used}% full — over the ${compaction.threshold_pct}% threshold, a refresh would trigger.`
+                    : `Window is ${compaction.before.pct_used}% full — under the ${compaction.threshold_pct}% threshold. Preview shown anyway.`}
+                </div>
+
+                <div className="ba-row">
+                  <span className="ba-label">Before</span>
+                  <div className="bar small">
+                    {state.messages.map((m) => (
+                      <div
+                        key={m.index}
+                        className="seg"
+                        style={{
+                          width: `${(100 * m.tokens) / window_}%`,
+                          background: CATEGORY_META[m.category].color,
+                        }}
+                        title={`#${m.index} ${m.role} — ${fmt(m.tokens)} tokens`}
+                      />
+                    ))}
+                    <div
+                      className="seg free"
+                      style={{ width: `${(100 * state.free_tokens) / window_}%`, background: CATEGORY_META.free.color }}
+                    />
+                  </div>
+                  <span className="ba-num">{compaction.before.pct_used}%</span>
+                </div>
+
+                <div className="ba-row">
+                  <span className="ba-label">After</span>
+                  <div className="bar small">
+                    {compaction.after_messages.map((m, i) => (
+                      <div
+                        key={i}
+                        className="seg"
+                        style={{
+                          width: `${(100 * m.tokens) / window_}%`,
+                          background: CATEGORY_META[m.category].color,
+                        }}
+                        title={`${m.role}${m.index != null ? ` #${m.index}` : ''} — ${fmt(m.tokens)} tokens\n${m.preview}`}
+                      />
+                    ))}
+                    <div
+                      className="seg free"
+                      style={{ width: `${(100 * compaction.after.free_tokens) / window_}%`, background: CATEGORY_META.free.color }}
+                    />
+                  </div>
+                  <span className="ba-num">{compaction.after.pct_used}%</span>
+                </div>
+
+                <div className="savings">
+                  <div>
+                    <span className="big">{fmt(compaction.freed_tokens)}</span>
+                    <span className="lbl">tokens freed</span>
+                  </div>
+                  <div>
+                    <span className="big">{compaction.pct_reclaimed}%</span>
+                    <span className="lbl">of window reclaimed</span>
+                  </div>
+                  <div>
+                    <span className="big">{compaction.collapsed_message_count}</span>
+                    <span className="lbl">messages collapsed → 1 summary (~{fmt(compaction.summary_tokens)} tok)</span>
+                  </div>
+                </div>
+              </>
+            )}
           </section>
 
           <section className="timeline">

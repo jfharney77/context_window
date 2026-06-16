@@ -1,3 +1,6 @@
 fastapi
 uvicorn[standard]
 tiktoken
+# Optional: exact local tokenizers for open-weight models (Qwen/Llama/Mistral).
+# Without it, those models fall back to the cl100k approximation.
+transformers

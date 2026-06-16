@@ -52,6 +52,34 @@ Open http://localhost:5173, paste the absolute path to a `state.json`, click **L
 - `POST /api/load {"path": "/abs/path/state.json"}` → window stats, per-message token
   counts and positions, totals by category
 - `GET /api/message/{index}` → full text + token list `[{id, text}]`
+- `POST /api/compact {"keep_last_n": 4, "threshold_pct": 80}` → simulate a context
+  refresh: keep the system prompt + last N messages, collapse the older middle into one
+  summary block (sized `summary_ratio` of what it replaces). Returns before/after window
+  stats, tokens freed, and the post-compaction message list.
 
-Note: token counts use cl100k_base as a close approximation; local models (qwen,
-llama) use their own tokenizers, so exact counts may differ by a few percent.
+## Compaction preview
+
+After loading a state, the **Compaction preview** panel simulates what a context
+refresh reclaims. Set how many trailing messages to keep and the "compact at N% full"
+threshold, then **Simulate refresh** to see before/after window bars side by side, the
+tokens freed, the % of window reclaimed, and how many messages collapse into the single
+synthetic summary block. The system prompt and the trailing N messages are always kept
+verbatim; everything between them is replaced by the summary.
+
+## Tokenizers
+
+Token counts use the tokenizer that matches the loaded state's `model`:
+
+- **Open-weight** (Qwen, Llama, Mistral) — exact, via the model's own Hugging Face
+  tokenizer (downloaded and cached on first use; needs `transformers`, which is in
+  `requirements.txt`).
+- **OpenAI** (GPT-4o / o-series → `o200k_base`, GPT-4 / 3.5 → `cl100k_base`) — exact,
+  via the public local `tiktoken` encoding.
+- **Claude, Gemini, or unknown** — there is *no* public local tokenizer, so counts
+  fall back to a `cl100k_base` approximation. This is flagged in the UI (the
+  tokenizer name turns amber and says "approximate") because it can be off by 10%+
+  for Claude. For exact Claude/Gemini counts, use those providers' `count_tokens`
+  APIs.
+
+If `transformers` isn't installed or the tokenizer can't be fetched (offline, gated
+repo), open-weight models degrade gracefully to the labelled approximation.

@@ -4,18 +4,119 @@ Loads a LangGraph state.json (written by cv_export.py) and serves a
 token-level breakdown of the context window.
 """
 
+import functools
 import json
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 try:
     import tiktoken
     _enc = tiktoken.get_encoding("cl100k_base")
 except Exception:  # tiktoken missing or no network for BPE download
     _enc = None
+
+
+@dataclass
+class Tokenizer:
+    """A resolved tokenizer for one model.
+
+    ``encode`` returns the token ids for a string; ``piece`` returns the text of
+    a single token id (for the per-token chip view). ``approximate`` is True when
+    we're standing in with a near-enough tokenizer because the model has no public
+    local one (Claude, Gemini) — the UI surfaces this so the counts aren't trusted
+    blindly.
+    """
+    name: str
+    encode: Callable[[str], list]
+    piece: Callable[[int], str]
+    approximate: bool
+
+
+def _tiktoken_tokenizer(encoding: str, label: str, approximate: bool) -> "Tokenizer":
+    enc = tiktoken.get_encoding(encoding)
+    return Tokenizer(
+        name=label,
+        encode=enc.encode,
+        piece=lambda i: enc.decode([i]),
+        approximate=approximate,
+    )
+
+
+def _hf_tokenizer(repo: str, label: str) -> "Tokenizer":
+    """Load a Hugging Face tokenizer (downloaded + cached on first use)."""
+    from transformers import AutoTokenizer
+    tok = AutoTokenizer.from_pretrained(repo)
+    return Tokenizer(
+        name=label,
+        encode=lambda text: tok.encode(text, add_special_tokens=False),
+        piece=lambda i: tok.decode([i]),
+        approximate=False,
+    )
+
+
+# model-name substring -> how to build its tokenizer. First match wins.
+# HF entries pick a tokenizer that's shared across a family's sizes.
+_HF_FAMILIES = [
+    ("qwen", "Qwen/Qwen2.5-0.5B", "Qwen2 BPE (exact)"),
+    ("llama", "NousResearch/Meta-Llama-3.1-8B", "Llama 3 BPE (exact)"),
+    ("mistral", "mistralai/Mistral-7B-v0.1", "Mistral SentencePiece (exact)"),
+    ("mixtral", "mistralai/Mistral-7B-v0.1", "Mistral SentencePiece (exact)"),
+]
+# OpenAI families use a public local tiktoken encoding — exact, no download.
+_TIKTOKEN_FAMILIES = [
+    (("gpt-4o", "gpt-4.1", "o1", "o3", "o4-", "gpt-5"), "o200k_base", "o200k_base (exact)"),
+    (("gpt-4", "gpt-3.5", "gpt-35"), "cl100k_base", "cl100k_base (exact)"),
+]
+
+
+def _fallback_tokenizer(model: str) -> "Tokenizer":
+    """cl100k stand-in for models without a public local tokenizer."""
+    if _enc is None:
+        return Tokenizer(
+            name="whitespace (tiktoken unavailable)",
+            encode=lambda t: t.split(),
+            piece=lambda w: w,
+            approximate=True,
+        )
+    # Claude/Gemini have no public local tokenizer — count_tokens APIs are the
+    # only exact source. cl100k is a rough stand-in (it undercounts Claude).
+    why = "Claude" if "claude" in model else "Gemini" if "gemini" in model else "this model"
+    return _tiktoken_tokenizer(
+        "cl100k_base",
+        f"cl100k_base (approximate — {why} has no public local tokenizer)",
+        approximate=True,
+    )
+
+
+@functools.lru_cache(maxsize=16)
+def resolve_tokenizer(model: str) -> "Tokenizer":
+    """Pick the best locally-available tokenizer for a model name.
+
+    Open-weight (Qwen/Llama/Mistral) and OpenAI families get exact local
+    tokenizers; everything else falls back to a labelled cl100k approximation.
+    Any load failure (offline, gated repo) degrades gracefully to the fallback.
+    """
+    m = (model or "").lower()
+    for prefixes, encoding, label in _TIKTOKEN_FAMILIES:
+        if any(p in m for p in prefixes):
+            try:
+                return _tiktoken_tokenizer(encoding, label, approximate=False)
+            except Exception:
+                return _fallback_tokenizer(m)
+    for key, repo, label in _HF_FAMILIES:
+        if key in m:
+            try:
+                return _hf_tokenizer(repo, label)
+            except Exception:
+                # transformers missing, offline, or gated repo -> approximate.
+                return _fallback_tokenizer(m)
+    return _fallback_tokenizer(m)
+
 
 app = FastAPI(title="Context Visualizer")
 
@@ -29,24 +130,68 @@ app.add_middleware(
 # Last loaded state, kept in memory for drill-down requests.
 _state: dict = {}
 _messages: list[dict] = []
+# Tokenizer resolved for the currently-loaded state's model.
+_tok: "Tokenizer" = _fallback_tokenizer("")
 
 
 class LoadRequest(BaseModel):
     path: str
 
 
+class MessageModel(BaseModel):
+    """Schema for a single state.json message.
+
+    Only the fields the backend actually reads are typed; anything else the
+    exporter wrote through (``id``, ``name``, metadata, ...) is preserved via
+    ``extra='allow'`` so validation never rejects an otherwise-fine message.
+    The point is to reject the shapes that crash the parse: a non-string
+    ``content``, a ``tool_calls`` that isn't a list of objects, etc. Pydantic's
+    lax mode still won't coerce e.g. an int into ``content``, which is what we
+    want here.
+    """
+    model_config = {"extra": "allow"}
+    role: str | None = None
+    content: str | None = None
+    tool_calls: list[dict] | None = None
+    tool_name: str | None = None
+
+
+def validate_messages(messages) -> None:
+    """Raise HTTPException(400) with a per-message detail on the first bad entry.
+
+    Runs before any global state is mutated so a malformed file leaves the
+    previously-loaded state untouched.
+    """
+    if not isinstance(messages, list):
+        raise HTTPException(400, f"'messages' must be a list, got {type(messages).__name__}")
+    for i, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            raise HTTPException(400, f"message[{i}] must be an object, got {type(msg).__name__}")
+        try:
+            MessageModel.model_validate(msg)
+        except ValidationError as e:
+            detail = "; ".join(
+                f"{'.'.join(str(p) for p in err['loc']) or '<root>'}: {err['msg']}"
+                for err in e.errors()
+            )
+            raise HTTPException(400, f"message[{i}] is invalid: {detail}")
+
+
+class CompactRequest(BaseModel):
+    keep_last_n: int = 4
+    threshold_pct: int = 80
+    summary_ratio: float = 0.2
+
+
 def tokenize(text: str) -> list[dict]:
-    """Return [{id, text}] for each token. Falls back to whitespace split."""
-    if _enc is not None:
-        ids = _enc.encode(text)
-        return [{"id": i, "text": _enc.decode([i])} for i in ids]
-    return [{"id": -1, "text": w} for w in text.split()]
+    """Return [{id, text}] for each token using the active model's tokenizer."""
+    ids = _tok.encode(text)
+    return [{"id": i if isinstance(i, int) else -1,
+             "text": _tok.piece(i) if isinstance(i, int) else i} for i in ids]
 
 
 def count_tokens(text: str) -> int:
-    if _enc is not None:
-        return len(_enc.encode(text))
-    return len(text.split())
+    return len(_tok.encode(text))
 
 
 def categorize(msg: dict) -> str:
@@ -72,7 +217,7 @@ def message_text(msg: dict) -> str:
 
 @app.post("/api/load")
 def load_state(req: LoadRequest):
-    global _state, _messages
+    global _state, _messages, _tok
     path = Path(req.path).expanduser()
     if not path.is_file():
         raise HTTPException(404, f"File not found: {path}")
@@ -82,7 +227,12 @@ def load_state(req: LoadRequest):
         raise HTTPException(400, f"Invalid JSON: {e}")
     if "messages" not in raw:
         raise HTTPException(400, "state.json has no 'messages' key")
+    # Validate every message up front so a malformed entry yields a clear 400
+    # instead of crashing mid-parse (and without clobbering loaded state).
+    validate_messages(raw["messages"])
 
+    # Pick the tokenizer that matches this state's model before counting.
+    _tok = resolve_tokenizer(raw.get("model", ""))
     _state = raw
     _messages = []
     summaries = []
@@ -119,8 +269,98 @@ def load_state(req: LoadRequest):
         "free_tokens": max(window - running, 0),
         "pct_used": round(100 * running / window, 2) if window else 0,
         "totals_by_category": totals,
-        "tokenizer": "cl100k_base" if _enc else "whitespace (tiktoken unavailable)",
+        "tokenizer": _tok.name,
+        "tokenizer_approximate": _tok.approximate,
         "messages": summaries,
+    }
+
+
+@app.post("/api/compact")
+def compact(req: CompactRequest):
+    """Simulate a context refresh / compaction.
+
+    Keeps every system message plus the last ``keep_last_n`` messages verbatim,
+    and collapses the older middle into a single synthetic summary block whose
+    size is ``summary_ratio`` of the tokens it replaces. Returns the before and
+    after windows so the UI can show what a refresh reclaims.
+    """
+    if not _messages:
+        raise HTTPException(400, "No state loaded")
+
+    window = _state.get("context_window_tokens", 128_000)
+    used = sum(m["tokens"] for m in _messages)
+    threshold_tokens = round(window * req.threshold_pct / 100)
+    triggered = used > threshold_tokens
+
+    n = len(_messages)
+    keep_last_n = max(0, min(req.keep_last_n, n))
+    tail_start = n - keep_last_n
+    # Indexes kept verbatim: all system messages + the trailing window.
+    kept_idx = {
+        i for i, m in enumerate(_messages)
+        if m["category"] == "system" or i >= tail_start
+    }
+    collapsed = [m for i, m in enumerate(_messages) if i not in kept_idx]
+    collapsed_tokens = sum(m["tokens"] for m in collapsed)
+    summary_tokens = round(collapsed_tokens * req.summary_ratio) if collapsed else 0
+
+    after = []
+    inserted_summary = False
+    for i, m in enumerate(_messages):
+        if i in kept_idx:
+            after.append({
+                "index": m["index"],
+                "role": m["role"],
+                "category": m["category"],
+                "tool_name": m.get("tool_name"),
+                "tokens": m["tokens"],
+                "preview": m["preview"],
+                "kind": "kept",
+            })
+        elif not inserted_summary:
+            # Drop the summary block in at the position of the first collapsed msg.
+            after.append({
+                "index": None,
+                "role": "summary",
+                "category": "summary",
+                "tool_name": None,
+                "tokens": summary_tokens,
+                "preview": (
+                    f"[Summary of {len(collapsed)} messages "
+                    f"(~{collapsed_tokens:,} tokens compacted to ~{summary_tokens:,})]"
+                ),
+                "kind": "summary",
+            })
+            inserted_summary = True
+        # else: collapsed messages after the first are simply omitted.
+
+    after_used = sum(m["tokens"] for m in after)
+    freed = used - after_used
+    return {
+        "triggered": triggered,
+        "threshold_pct": req.threshold_pct,
+        "threshold_tokens": threshold_tokens,
+        "keep_last_n": keep_last_n,
+        "summary_ratio": req.summary_ratio,
+        "context_window_tokens": window,
+        "before": {
+            "used_tokens": used,
+            "free_tokens": max(window - used, 0),
+            "pct_used": round(100 * used / window, 2) if window else 0,
+            "message_count": n,
+        },
+        "after": {
+            "used_tokens": after_used,
+            "free_tokens": max(window - after_used, 0),
+            "pct_used": round(100 * after_used / window, 2) if window else 0,
+            "message_count": len(after),
+        },
+        "collapsed_message_count": len(collapsed),
+        "collapsed_tokens": collapsed_tokens,
+        "summary_tokens": summary_tokens,
+        "freed_tokens": freed,
+        "pct_reclaimed": round(100 * freed / window, 2) if window else 0,
+        "after_messages": after,
     }
 
 
