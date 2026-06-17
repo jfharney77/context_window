@@ -1,4 +1,17 @@
-import { useState } from 'react'
+import { useState, useRef, useEffect } from 'react'
+
+const RECENTS_KEY = 'cv_recent_paths'
+const RECENTS_MAX = 8
+
+function loadRecents() {
+  try {
+    const raw = localStorage.getItem(RECENTS_KEY)
+    const arr = raw ? JSON.parse(raw) : []
+    return Array.isArray(arr) ? arr.filter((p) => typeof p === 'string') : []
+  } catch {
+    return []
+  }
+}
 
 const CATEGORY_META = {
   system: { label: 'System prompt', color: '#8b5cf6' },
@@ -28,6 +41,33 @@ export default function App() {
   const [keepLastN, setKeepLastN] = useState(4)
   const [thresholdPct, setThresholdPct] = useState(80)
   const [compaction, setCompaction] = useState(null)
+  const [recents, setRecents] = useState(loadRecents)
+  const inputRef = useRef(null)
+
+  // Cmd/Ctrl+L focuses the load-path input for faster repeated analysis.
+  useEffect(() => {
+    function onKeyDown(e) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'l') {
+        e.preventDefault()
+        inputRef.current?.focus()
+        inputRef.current?.select()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  function rememberRecent(p) {
+    setRecents((prev) => {
+      const next = [p, ...prev.filter((x) => x !== p)].slice(0, RECENTS_MAX)
+      try {
+        localStorage.setItem(RECENTS_KEY, JSON.stringify(next))
+      } catch {
+        // ignore storage failures (private mode, quota, etc.)
+      }
+      return next
+    })
+  }
 
   async function load(p) {
     setLoading(true)
@@ -45,6 +85,7 @@ export default function App() {
       if (!res.ok) throw new Error(data.detail || res.statusText)
       setState(data)
       setCompaction(null)
+      rememberRecent(p)
     } catch (e) {
       setError(e.message)
       setState(null)
@@ -99,10 +140,32 @@ export default function App() {
         }}
       >
         <input
+          ref={inputRef}
           value={path}
           onChange={(e) => setPath(e.target.value)}
           placeholder="/absolute/path/to/state.json"
         />
+        {recents.length > 0 && (
+          <select
+            className="recents"
+            value=""
+            onChange={(e) => {
+              const p = e.target.value
+              if (p) {
+                setPath(p)
+                load(p)
+              }
+            }}
+            title="Recently loaded files"
+          >
+            <option value="">Recent…</option>
+            {recents.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        )}
         <button type="submit" disabled={loading}>
           {loading ? 'Loading…' : 'Load'}
         </button>
@@ -118,6 +181,10 @@ export default function App() {
           Load sample
         </button>
       </form>
+      <p className="loader-hint">
+        Tip: press <kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}</kbd>+<kbd>L</kbd>{' '}
+        to jump to the path field.
+      </p>
 
       {error && <div className="error">{error}</div>}
 

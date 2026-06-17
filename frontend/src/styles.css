@@ -12,7 +12,27 @@ body {
 header h1 { margin: 0 0 4px; font-size: 26px; }
 .sub { color: #8b949e; margin: 0 0 20px; }
 
-.loader { display: flex; gap: 8px; margin-bottom: 16px; }
+.loader { display: flex; gap: 8px; margin-bottom: 6px; }
+.loader .recents {
+  padding: 10px 12px;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  color: #e6edf3;
+  font-size: 13px;
+  max-width: 220px;
+  cursor: pointer;
+}
+.loader-hint { color: #8b949e; font-size: 12px; margin: 0 0 16px; }
+.loader-hint kbd {
+  background: #21262d;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-family: monospace;
+  font-size: 11px;
+  color: #e6edf3;
+}
 .loader input {
   flex: 1;
   padding: 10px 12px;

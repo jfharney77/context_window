@@ -55,3 +55,42 @@ cd backend
 
 (`requirements-dev.txt` was added for the test-only deps; the server itself
 needs no new dependencies.)
+
+---
+
+# Improvements: faster repeated loading (keyboard shortcut + recent files)
+
+## Summary
+
+Two frontend-only UX additions (`frontend/src/App.jsx`, `frontend/src/styles.css`)
+that speed up loading and re-inspecting `state.json` files. The backend and the
+existing load/compaction/detail flows are untouched.
+
+### 1. Keyboard shortcut — `Cmd/Ctrl+L`
+
+A global `keydown` listener focuses (and selects) the load-path input so you can
+immediately type or paste a new path without reaching for the mouse. A small hint
+under the loader row shows the platform-appropriate key (`⌘`+`L` on Mac,
+`Ctrl`+`L` elsewhere). The listener is cleaned up on unmount.
+
+### 2. Recent-files dropdown
+
+Successfully loaded paths are persisted to `localStorage` under the
+`cv_recent_paths` key:
+
+- most-recent first, de-duplicated, capped at 8 entries
+- a "Recent…" `<select>` appears next to the input (only when the list is
+  non-empty); choosing an entry sets the path and loads it in one step
+- only paths that load without error are remembered (added on the success branch
+  of `load`)
+- storage reads/writes are wrapped in `try/catch` so private mode or quota errors
+  degrade gracefully instead of breaking the app
+
+## How to use
+
+- Press **`Cmd/Ctrl+L`** to jump to the path field, then type/paste and hit Enter
+  (or click **Load**).
+- After loading at least one file, use the **Recent…** dropdown beside the input
+  to reopen a previously inspected file. The list survives page reloads.
+- To clear the history, clear the `cv_recent_paths` entry in your browser's
+  localStorage.
