@@ -94,3 +94,224 @@ Successfully loaded paths are persisted to `localStorage` under the
   to reopen a previously inspected file. The list survives page reloads.
 - To clear the history, clear the `cv_recent_paths` entry in your browser's
   localStorage.
+
+---
+
+# Improvements: Phase 1 polish & bug-fixes
+
+## Summary
+
+A pass of correctness fixes and UX/structure improvements across the backend
+(`backend/main.py`) and frontend (`frontend/src/`). No existing endpoint contract
+or response shape changed; two new endpoints were added.
+
+### 1. Model-resolved tokenizer in `tokenize()` / `count_tokens()`
+
+`tokenize()` and `count_tokens()` now take an optional `tok` argument that
+**defaults to the active model-resolved tokenizer `_tok`** (set by
+`resolve_tokenizer()` during load), instead of any hardcoded `cl100k_base`
+encoding. This guarantees the per-token chip view and the token counts both use
+the same tokenizer chosen for the loaded state's model (exact for
+OpenAI/Qwen/Llama/Mistral, labelled-approximate for Claude/Gemini, whitespace
+when tiktoken is unavailable). Decoupling from the module global also makes the
+two helpers testable in isolation.
+
+### 2. File-upload input (alternative to typing an absolute path)
+
+- **Backend:** new `POST /api/load_content` accepting `{ "text": "<state.json
+  contents>", "filename": "<optional>" }`. It parses the text and runs it through
+  the **same** validation + tokenization pipeline as `/api/load`. The shared
+  logic was extracted into `_ingest_state(raw)` (used by both `/api/load` and
+  `/api/load_content`), which also now rejects a non-object top-level JSON with a
+  clear 400. No new Python dependency was needed (the browser reads the file, so
+  `python-multipart`/`UploadFile` is not required).
+- **Frontend:** an **Upload file…** button opens a hidden `<input type="file">`;
+  the selected file is read with `file.text()` and POSTed to `/api/load_content`.
+  This lets users on a different machine than the backend (or who don't know the
+  absolute path) load a `state.json` straight from disk.
+
+### 3. `App.jsx` componentized
+
+`frontend/src/App.jsx` was split into focused components under
+`frontend/src/components/`, with shared constants/helpers in
+`frontend/src/shared.js` (`CATEGORY_META`, `TOKEN_COLORS`, `fmt`, `segWidth`):
+
+- `ContextBar.jsx` — the full-window bar, legend, and approximate badge
+- `MessageTimeline.jsx` — the per-message list
+- `MessageDetail.jsx` — the drill-down with the Text/Tokens toggle
+- `CompactionPanel.jsx` — the compaction controls + before/after + savings
+
+`App.jsx` retains all state and data-fetching (`load`, `loadFile`,
+`runCompaction`, `select`) and passes data/handlers down as props. Behavior is
+unchanged.
+
+### 4. Approximate-tokenizer warning badge
+
+When `tokenizer_approximate` is true, the UI now surfaces it prominently:
+
+- a small **approx** pill next to the tokenizer name in the meta row, and
+- a full-width **⚠ Approximate token counts** banner above the context bar
+  explaining that the model has no public local tokenizer so sizes are estimates.
+
+(Styles: `.approx-tag`, `.approx-badge` in `styles.css`.)
+
+### 5. Minimum segment width for tiny messages
+
+`.seg` `min-width` was raised from `3px` to `4px`. In a flex row `min-width` is
+also the shrink floor, so a message whose token share rounds to sub-pixel still
+renders at least this wide and stays hover/clickable. Segment widths are now
+computed via the shared `segWidth()` helper for consistency across the main bar
+and the compaction before/after bars.
+
+### 6. `GET /api/health` + CORS for port 5174
+
+- New `GET /api/health` returns `{status, state_loaded, message_count,
+  tokenizer}` — a liveness probe that also reports whether a state is loaded.
+- CORS `allow_origins` now also includes `http://localhost:5174` and
+  `http://127.0.0.1:5174` (Vite's fallback port when 5173 is taken), alongside
+  the existing 5173 origins.
+
+## New files / endpoints
+
+- `GET  /api/health`
+- `POST /api/load_content` (`{text, filename?}`)
+- `frontend/src/shared.js`
+- `frontend/src/components/{ContextBar,MessageTimeline,MessageDetail,CompactionPanel}.jsx`
+
+## How to use / test
+
+Backend tests (the existing suite covers `/api/load`, which now routes through
+`_ingest_state`):
+
+```bash
+cd backend
+.venv/bin/python -m pytest -v
+```
+
+Manual checks:
+
+```bash
+# health probe
+curl http://localhost:8000/api/health
+
+# content load (equivalent to the file-upload button)
+curl -X POST http://localhost:8000/api/load_content \
+  -H 'Content-Type: application/json' \
+  -d "{\"text\": $(python -c 'import json,sys;print(json.dumps(open("sample_state.json").read()))')}"
+```
+
+In the UI (`npm run dev`): click **Upload file…**, pick a `state.json`, and the
+breakdown renders just like the path-based **Load**. Load a Claude/Gemini state
+to see the **⚠ Approximate token counts** badge.
+
+---
+
+# Improvements: Phase 2 — real-time file-watch Live Monitor
+
+## Summary
+
+Added a live mode that watches a `state.json` as an agent run writes it and
+streams the context-window breakdown to the browser over Server-Sent Events
+(SSE). A new **Live Monitor** tab shows an animated context bar that grows as
+tokens accumulate, a fill-rate gauge (tokens/sec + projected time-to-full), and
+an auto-scrolling message timeline. A **Freeze** button pins the current frame
+and hands it to the existing Analyzer tab for full per-token drill-down.
+
+Nothing in the existing Analyzer path changed behavior — the load/compact/
+message endpoints and their singleton state are untouched. The watcher is fully
+side-effect free with respect to that singleton.
+
+## Backend (`backend/main.py`)
+
+- **Refactor:** extracted a pure `_build_summary(raw) -> (summary, full_messages,
+  tok)` from `_ingest_state`. It validates + tokenizes a parsed state **without
+  mutating any global state**, so the watcher can recompute on every poll.
+  `_ingest_state` is now a thin wrapper that commits the result to the
+  `_state`/`_messages`/`_tok` singleton the drill-down endpoints read. The
+  response shape of `/api/load` and `/api/load_content` is identical to before.
+- **New endpoint:** `GET /api/watch/stream?path=<abs>&session=<id>&interval_ms=500`
+  returns `text/event-stream`. It polls `path` every `interval_ms` (default
+  500ms) and emits an SSE event **only when the file mtime changes**, so an idle
+  file is cheap. Event types (each a JSON object on a `data:` line):
+  - `{type:"update", seq, mtime, emitted_at, model, context_window_tokens,
+    used_tokens, free_tokens, pct_used, totals_by_category, messages,
+    tokenizer, tokenizer_approximate, timestamp}` — a fresh snapshot.
+  - `{type:"waiting", path}` — file doesn't exist yet.
+  - `{type:"error", detail}` — JSON/schema error (e.g. a partial mid-write
+    read); polling continues and recovers on the next valid write.
+  - `{type:"heartbeat", t}` — sent on an unchanged poll to keep the connection
+    (and any proxy) warm.
+- **Per-session store:** `_watch_sessions: dict[str, dict]`, keyed by the opaque
+  `session` id each browser tab generates, carries a monotonic `seq` per tab so
+  multiple tabs can watch independently (multi-tab support). It is deliberately
+  separate from the loaded-state singleton.
+- Response sets `Cache-Control: no-cache` and `X-Accel-Buffering: no` so events
+  flush immediately through nginx and Vite's dev proxy. No new dependencies
+  (`StreamingResponse` ships with FastAPI).
+
+## New file: `cv_export.py` (repo root)
+
+The exporter the visualizer has always referenced, now with an incremental mode:
+
+- `export_state(messages, path, *, model, context_window_tokens, tools,
+  timestamp)` — write a full snapshot in one shot.
+- **`export_state_incremental(new_messages, path, *, model=None, …)`** — append
+  one message or an iterable of messages to an existing `state.json` and rewrite
+  it. Call it once per new message during a live run; the Live Monitor watcher
+  picks up each write. Metadata is written only when passed (typically on the
+  first call); a missing file is created with sensible defaults (`unknown`
+  model, 128k window). The `timestamp` is refreshed on every write.
+- Both write **atomically** via a temp file in the same directory + `os.replace`
+  (+ `fsync`), so a reader — including the 500ms watcher — never sees a partial
+  file. `message_to_dict()` normalizes plain dicts or LangChain message objects
+  (`SystemMessage`/`HumanMessage`/`AIMessage`/`ToolMessage`) to the schema.
+- `python cv_export.py [out_path] [delay_s]` runs a demo that grows a
+  `state.json` one message at a time — point the Live Monitor at it to watch the
+  bar fill.
+
+## Frontend
+
+- **`frontend/src/App.jsx`:** added an **Analyzer / Live Monitor** tab bar
+  (`tab` state). The entire existing Analyzer UI is unchanged, just gated behind
+  the Analyzer tab. `freezeFromLive(path)` switches to the Analyzer tab and
+  `load()`s the watched file so the frozen frame gets full server-side
+  drill-down.
+- **New `frontend/src/components/LiveMonitor.jsx`:**
+  - One `EventSource` to `/api/watch/stream` with a per-tab `session` id
+    (`crypto.randomUUID()`); opened/closed by Watch/Stop/Freeze.
+  - Animated context bar (`.live-bar .seg { transition: width 0.4s }`) reusing
+    the shared `CATEGORY_META`/`segWidth` so colors/legend match the Analyzer.
+  - Fill-rate gauge: tokens/sec from a rolling ~15s window of `used_tokens`
+    samples, plus projected **time-to-full** (`free / rate`).
+  - Auto-scrolling message timeline (toggle) that follows the newest message.
+  - **Freeze** pins the last frame and hands it to the Analyzer.
+- **`frontend/src/styles.css`:** added `.tabs`, `.live-monitor`, `.gauges`,
+  `.live-status` (with a pulsing live dot), the animated `.live-bar`, and
+  `.live-timeline` styles, all in the existing dark palette.
+
+## How to test
+
+Backend regression (unchanged behavior + the new pure builder):
+
+```bash
+cd backend
+.venv/bin/python -m pytest -v
+```
+
+End-to-end live demo:
+
+```bash
+# 1. start backend + frontend as usual (uvicorn on :8000, vite on :5173)
+# 2. in a third terminal, simulate a live run that grows a file:
+.venv/bin/python ../cv_export.py /tmp/live_state.json 1.5
+# 3. open the app → Live Monitor tab → enter /tmp/live_state.json → Watch
+#    The bar grows each second; the tokens/sec and "to full" gauges update.
+# 4. click Freeze to jump to the Analyzer with the pinned frame loaded.
+```
+
+Quick endpoint check without the UI:
+
+```bash
+curl -N "http://localhost:8000/api/watch/stream?path=/tmp/live_state.json&session=test"
+# prints `data: {...}` lines; "waiting" until the file exists, then "update"s.
+```

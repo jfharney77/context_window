@@ -4,14 +4,17 @@ Loads a LangGraph state.json (written by cv_export.py) and serves a
 token-level breakdown of the context window.
 """
 
+import asyncio
 import functools
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
 
 try:
@@ -122,7 +125,11 @@ app = FastAPI(title="Context Visualizer")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    # 5173 is Vite's default; 5174 is what Vite falls back to when 5173 is taken.
+    allow_origins=[
+        "http://localhost:5173", "http://127.0.0.1:5173",
+        "http://localhost:5174", "http://127.0.0.1:5174",
+    ],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -132,6 +139,13 @@ _state: dict = {}
 _messages: list[dict] = []
 # Tokenizer resolved for the currently-loaded state's model.
 _tok: "Tokenizer" = _fallback_tokenizer("")
+
+# Per-session bookkeeping for the live file-watch stream. Keyed by the opaque
+# session id each browser tab generates, so multiple tabs can watch the same (or
+# different) state.json without stepping on each other's sequence counters. This
+# is deliberately separate from the `_state`/`_messages` singleton above — the
+# watcher never mutates the loaded-state used by the drill-down endpoints.
+_watch_sessions: dict[str, dict] = {}
 
 
 class LoadRequest(BaseModel):
@@ -183,15 +197,22 @@ class CompactRequest(BaseModel):
     summary_ratio: float = 0.2
 
 
-def tokenize(text: str) -> list[dict]:
-    """Return [{id, text}] for each token using the active model's tokenizer."""
-    ids = _tok.encode(text)
+def tokenize(text: str, tok: "Tokenizer | None" = None) -> list[dict]:
+    """Return [{id, text}] for each token using the model-resolved tokenizer.
+
+    ``tok`` defaults to the tokenizer resolved for the currently-loaded state
+    (``_tok``) so per-token chips match the counts shown for that model — not a
+    hardcoded cl100k encoding.
+    """
+    tok = tok or _tok
+    ids = tok.encode(text)
     return [{"id": i if isinstance(i, int) else -1,
-             "text": _tok.piece(i) if isinstance(i, int) else i} for i in ids]
+             "text": tok.piece(i) if isinstance(i, int) else i} for i in ids]
 
 
-def count_tokens(text: str) -> int:
-    return len(_tok.encode(text))
+def count_tokens(text: str, tok: "Tokenizer | None" = None) -> int:
+    """Count tokens with the model-resolved tokenizer (defaults to ``_tok``)."""
+    return len((tok or _tok).encode(text))
 
 
 def categorize(msg: dict) -> str:
@@ -215,16 +236,17 @@ def message_text(msg: dict) -> str:
     return "\n".join(p for p in parts if p)
 
 
-@app.post("/api/load")
-def load_state(req: LoadRequest):
-    global _state, _messages, _tok
-    path = Path(req.path).expanduser()
-    if not path.is_file():
-        raise HTTPException(404, f"File not found: {path}")
-    try:
-        raw = json.loads(path.read_text())
-    except json.JSONDecodeError as e:
-        raise HTTPException(400, f"Invalid JSON: {e}")
+def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
+    """Validate + tokenize a parsed state.json without touching global state.
+
+    Returns ``(summary, full_messages, tok)`` where ``summary`` is the JSON the
+    API returns, ``full_messages`` carries the per-message ``text`` for
+    drill-down, and ``tok`` is the tokenizer resolved for this state's model.
+    Kept pure so the file-watch stream (`/api/watch/stream`) can recompute stats
+    on every poll without clobbering the singleton state used by `/api/load`.
+    """
+    if not isinstance(raw, dict):
+        raise HTTPException(400, f"state.json must be a JSON object, got {type(raw).__name__}")
     if "messages" not in raw:
         raise HTTPException(400, "state.json has no 'messages' key")
     # Validate every message up front so a malformed entry yields a clear 400
@@ -232,16 +254,15 @@ def load_state(req: LoadRequest):
     validate_messages(raw["messages"])
 
     # Pick the tokenizer that matches this state's model before counting.
-    _tok = resolve_tokenizer(raw.get("model", ""))
-    _state = raw
-    _messages = []
+    tok = resolve_tokenizer(raw.get("model", ""))
+    full_messages: list[dict] = []
     summaries = []
     totals: dict[str, int] = {}
     running = 0
 
     for i, msg in enumerate(raw["messages"]):
         text = message_text(msg)
-        n = count_tokens(text)
+        n = count_tokens(text, tok)
         cat = categorize(msg)
         totals[cat] = totals.get(cat, 0) + n
         entry = {
@@ -256,11 +277,11 @@ def load_state(req: LoadRequest):
             "char_count": len(text),
         }
         running += n
-        _messages.append({**entry, "text": text})
+        full_messages.append({**entry, "text": text})
         summaries.append(entry)
 
     window = raw.get("context_window_tokens", 128_000)
-    return {
+    summary = {
         "model": raw.get("model", "unknown"),
         "timestamp": raw.get("timestamp"),
         "tools": raw.get("tools", []),
@@ -269,10 +290,69 @@ def load_state(req: LoadRequest):
         "free_tokens": max(window - running, 0),
         "pct_used": round(100 * running / window, 2) if window else 0,
         "totals_by_category": totals,
-        "tokenizer": _tok.name,
-        "tokenizer_approximate": _tok.approximate,
+        "tokenizer": tok.name,
+        "tokenizer_approximate": tok.approximate,
         "messages": summaries,
     }
+    return summary, full_messages, tok
+
+
+def _ingest_state(raw) -> dict:
+    """Validate, tokenize, and store a parsed state.json, returning the summary.
+
+    Shared by the path-based (`/api/load`) and content-based (`/api/load_content`,
+    used by the browser file upload) entry points so both behave identically.
+    Thin wrapper over `_build_summary` that commits the result to the singleton
+    state the drill-down endpoints read.
+    """
+    global _state, _messages, _tok
+    summary, full_messages, tok = _build_summary(raw)
+    _state, _messages, _tok = raw, full_messages, tok
+    return summary
+
+
+@app.get("/api/health")
+def health():
+    """Liveness probe — also reports whether a state is currently loaded."""
+    return {
+        "status": "ok",
+        "state_loaded": bool(_messages),
+        "message_count": len(_messages),
+        "tokenizer": _tok.name,
+    }
+
+
+@app.post("/api/load")
+def load_state(req: LoadRequest):
+    path = Path(req.path).expanduser()
+    if not path.is_file():
+        raise HTTPException(404, f"File not found: {path}")
+    try:
+        raw = json.loads(path.read_text())
+    except json.JSONDecodeError as e:
+        raise HTTPException(400, f"Invalid JSON: {e}")
+    return _ingest_state(raw)
+
+
+class LoadContentRequest(BaseModel):
+    """Raw state.json text uploaded from the browser (file picker)."""
+    text: str
+    filename: str | None = None
+
+
+@app.post("/api/load_content")
+def load_content(req: LoadContentRequest):
+    """Load a state.json from uploaded text instead of a server-side path.
+
+    Lets the UI offer a file picker so users don't have to type an absolute path
+    the backend can see. The text is parsed and run through the same pipeline as
+    `/api/load`.
+    """
+    try:
+        raw = json.loads(req.text)
+    except json.JSONDecodeError as e:
+        raise HTTPException(400, f"Invalid JSON: {e}")
+    return _ingest_state(raw)
 
 
 @app.post("/api/compact")
@@ -362,6 +442,82 @@ def compact(req: CompactRequest):
         "pct_reclaimed": round(100 * freed / window, 2) if window else 0,
         "after_messages": after,
     }
+
+
+def _sse(payload: dict) -> str:
+    """Frame one JSON object as a Server-Sent Events `data:` message."""
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+@app.get("/api/watch/stream")
+async def watch_stream(path: str, session: str = "default", interval_ms: int = 500):
+    """Stream live context-window stats for a state.json as it's written.
+
+    Polls ``path`` every ``interval_ms`` (default 500ms) and emits an SSE event
+    only when the file's mtime changes, so an idle file is cheap. Event shapes
+    (each is a JSON object on a `data:` line):
+
+    - ``{type: "update", seq, mtime, used_tokens, free_tokens, pct_used,
+       totals_by_category, messages, model, context_window_tokens, tokenizer,
+       tokenizer_approximate, emitted_at}`` — a fresh snapshot after a write.
+    - ``{type: "waiting", path}`` — the file doesn't exist yet.
+    - ``{type: "error", detail}`` — JSON/schema error; polling continues so the
+       stream recovers once the next valid write lands.
+    - ``{type: "heartbeat", t}`` — sent on an unchanged poll to keep the
+       connection (and any intervening proxy) alive.
+
+    Per-session state (`_watch_sessions[session]`) carries a monotonic ``seq`` so
+    a tab can tell a genuinely new frame from a reconnect replay.
+    """
+    target = Path(path).expanduser()
+    interval = max(interval_ms, 50) / 1000
+    sess = _watch_sessions.setdefault(session, {"seq": 0, "last_mtime": None})
+
+    async def gen():
+        last_mtime = None
+        while True:
+            try:
+                if not target.is_file():
+                    yield _sse({"type": "waiting", "path": str(target)})
+                else:
+                    mtime = target.stat().st_mtime
+                    if mtime != last_mtime:
+                        last_mtime = mtime
+                        sess["last_mtime"] = mtime
+                        try:
+                            raw = json.loads(target.read_text())
+                            summary, _full, _tokr = _build_summary(raw)
+                            sess["seq"] += 1
+                            yield _sse({
+                                "type": "update",
+                                "seq": sess["seq"],
+                                "mtime": mtime,
+                                "emitted_at": time.time(),
+                                **summary,
+                            })
+                        except json.JSONDecodeError as e:
+                            # A partial/mid-write read can land here; the next poll
+                            # (after os.replace completes) recovers cleanly.
+                            yield _sse({"type": "error", "detail": f"Invalid JSON: {e}"})
+                        except HTTPException as e:
+                            yield _sse({"type": "error", "detail": str(e.detail)})
+                    else:
+                        yield _sse({"type": "heartbeat", "t": time.time()})
+            except Exception as e:  # never let a transient FS error kill the stream
+                yield _sse({"type": "error", "detail": str(e)})
+            await asyncio.sleep(interval)
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            # Disable proxy buffering (nginx and Vite's dev proxy) so events flush
+            # immediately rather than being held back into chunks.
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/api/message/{index}")

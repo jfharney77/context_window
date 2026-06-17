@@ -1,4 +1,10 @@
 import { useState, useRef, useEffect } from 'react'
+import { fmt } from './shared'
+import ContextBar from './components/ContextBar'
+import MessageTimeline from './components/MessageTimeline'
+import MessageDetail from './components/MessageDetail'
+import CompactionPanel from './components/CompactionPanel'
+import LiveMonitor from './components/LiveMonitor'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
@@ -13,23 +19,6 @@ function loadRecents() {
   }
 }
 
-const CATEGORY_META = {
-  system: { label: 'System prompt', color: '#8b5cf6' },
-  human: { label: 'Human turns', color: '#3b82f6' },
-  ai: { label: 'AI responses', color: '#10b981' },
-  tool_call: { label: 'AI tool calls', color: '#f59e0b' },
-  tool_result: { label: 'Tool results', color: '#ef4444' },
-  other: { label: 'Other', color: '#6b7280' },
-  summary: { label: 'Summary block', color: '#ec4899' },
-  free: { label: 'Free space', color: '#1f2937' },
-}
-
-const TOKEN_COLORS = ['#1d3a5f', '#3a1d5f', '#1d5f3a', '#5f3a1d', '#5f1d3a']
-
-function fmt(n) {
-  return n?.toLocaleString() ?? '?'
-}
-
 export default function App() {
   const [path, setPath] = useState('')
   const [state, setState] = useState(null)
@@ -42,7 +31,9 @@ export default function App() {
   const [thresholdPct, setThresholdPct] = useState(80)
   const [compaction, setCompaction] = useState(null)
   const [recents, setRecents] = useState(loadRecents)
+  const [tab, setTab] = useState('analyzer') // 'analyzer' | 'live'
   const inputRef = useRef(null)
+  const fileRef = useRef(null)
 
   // Cmd/Ctrl+L focuses the load-path input for faster repeated analysis.
   useEffect(() => {
@@ -69,12 +60,22 @@ export default function App() {
     })
   }
 
-  async function load(p) {
+  // Reset the inspection view before a (re)load; shared by both entry points.
+  function beginLoad() {
     setLoading(true)
     setError(null)
     setSelected(null)
     setDetail(null)
     setShowTokens(false)
+  }
+
+  function applyLoaded(data) {
+    setState(data)
+    setCompaction(null)
+  }
+
+  async function load(p) {
+    beginLoad()
     try {
       const res = await fetch('/api/load', {
         method: 'POST',
@@ -83,14 +84,47 @@ export default function App() {
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || res.statusText)
-      setState(data)
-      setCompaction(null)
+      applyLoaded(data)
       rememberRecent(p)
     } catch (e) {
       setError(e.message)
       setState(null)
     } finally {
       setLoading(false)
+    }
+  }
+
+  // File-upload alternative to typing an absolute path: read the file in the
+  // browser and POST its text to /api/load_content (no server-visible path).
+  async function loadFile(file) {
+    if (!file) return
+    beginLoad()
+    try {
+      const text = await file.text()
+      const res = await fetch('/api/load_content', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, filename: file.name }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || res.statusText)
+      applyLoaded(data)
+      setPath(file.name)
+    } catch (e) {
+      setError(e.message)
+      setState(null)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  // Freeze handoff from the Live Monitor: switch to the Analyzer and load the
+  // watched file server-side so per-token drill-down works on the pinned frame.
+  function freezeFromLive(p) {
+    setTab('analyzer')
+    if (p) {
+      setPath(p)
+      load(p)
     }
   }
 
@@ -132,6 +166,27 @@ export default function App() {
         <p className="sub">Agent Context (LangGraph + Ollama) — load a state.json exported by cv_export.py</p>
       </header>
 
+      <nav className="tabs">
+        <button
+          type="button"
+          className={`tab ${tab === 'analyzer' ? 'active' : ''}`}
+          onClick={() => setTab('analyzer')}
+        >
+          Analyzer
+        </button>
+        <button
+          type="button"
+          className={`tab ${tab === 'live' ? 'active' : ''}`}
+          onClick={() => setTab('live')}
+        >
+          Live Monitor
+        </button>
+      </nav>
+
+      {tab === 'live' && <LiveMonitor onFreeze={freezeFromLive} />}
+
+      {tab === 'analyzer' && (
+      <>
       <form
         className="loader"
         onSubmit={(e) => {
@@ -172,6 +227,25 @@ export default function App() {
         <button
           type="button"
           className="ghost"
+          onClick={() => fileRef.current?.click()}
+          disabled={loading}
+        >
+          Upload file…
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".json,application/json"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const file = e.target.files?.[0]
+            loadFile(file)
+            e.target.value = '' // allow re-selecting the same file
+          }}
+        />
+        <button
+          type="button"
+          className="ghost"
           onClick={() => {
             const p = '/home/john/fable5/context_window/sample_state.json'
             setPath(p)
@@ -183,7 +257,7 @@ export default function App() {
       </form>
       <p className="loader-hint">
         Tip: press <kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}</kbd>+<kbd>L</kbd>{' '}
-        to jump to the path field.
+        to jump to the path field, or <strong>Upload file…</strong> to pick a state.json from disk.
       </p>
 
       {error && <div className="error">{error}</div>}
@@ -208,6 +282,7 @@ export default function App() {
               <span className={state.tokenizer_approximate ? 'approx' : ''}>
                 {state.tokenizer}
               </span>
+              {state.tokenizer_approximate && <span className="approx-tag">approx</span>}
             </div>
             {state.tools?.length > 0 && (
               <div>
@@ -216,227 +291,31 @@ export default function App() {
             )}
           </section>
 
-          <section className="bar-section">
-            <h2>Context window layout</h2>
-            <p className="hint">
-              Each block is one message, in the order it sits in the context. Width = token share.
-              Click a block to drill down.
-            </p>
-            <div className="bar">
-              {state.messages.map((m) => (
-                <div
-                  key={m.index}
-                  className={`seg ${selected?.index === m.index ? 'active' : ''}`}
-                  style={{
-                    width: `${(100 * m.tokens) / window_}%`,
-                    background: CATEGORY_META[m.category].color,
-                  }}
-                  title={`#${m.index} ${m.role}${m.tool_name ? ` (${m.tool_name})` : ''} — ${fmt(m.tokens)} tokens\n${m.preview}`}
-                  onClick={() => select(m)}
-                />
-              ))}
-              <div
-                className="seg free"
-                style={{
-                  width: `${(100 * state.free_tokens) / window_}%`,
-                  background: CATEGORY_META.free.color,
-                }}
-                title={`Free space — ${fmt(state.free_tokens)} tokens`}
-              />
-            </div>
+          <ContextBar state={state} selected={selected} onSelect={select} />
 
-            <div className="legend">
-              {Object.entries(CATEGORY_META).map(([cat, meta]) => {
-                const total =
-                  cat === 'free' ? state.free_tokens : state.totals_by_category[cat]
-                if (!total) return null
-                return (
-                  <span key={cat} className="legend-item">
-                    <span className="swatch" style={{ background: meta.color }} />
-                    {meta.label}: {fmt(total)}
-                  </span>
-                )
-              })}
-            </div>
-          </section>
+          <CompactionPanel
+            state={state}
+            keepLastN={keepLastN}
+            thresholdPct={thresholdPct}
+            compaction={compaction}
+            onKeepLastN={setKeepLastN}
+            onThresholdPct={setThresholdPct}
+            onSimulate={runCompaction}
+          />
 
-          <section className="compaction">
-            <h2>Compaction preview — what a refresh reclaims</h2>
-            <p className="hint">
-              Simulate a context refresh: keep the system prompt and the last N messages,
-              collapse the older middle into one summary block.
-            </p>
-            <div className="controls">
-              <label>
-                Keep last <strong>{keepLastN}</strong> messages
-                <input
-                  type="range"
-                  min="0"
-                  max={state.messages.length}
-                  value={keepLastN}
-                  onChange={(e) => setKeepLastN(Number(e.target.value))}
-                />
-              </label>
-              <label>
-                Compact at <strong>{thresholdPct}%</strong> full
-                <input
-                  type="range"
-                  min="10"
-                  max="100"
-                  value={thresholdPct}
-                  onChange={(e) => setThresholdPct(Number(e.target.value))}
-                />
-              </label>
-              <button type="button" onClick={() => runCompaction(keepLastN, thresholdPct)}>
-                Simulate refresh
-              </button>
-            </div>
-
-            {compaction && (
-              <>
-                <div className={`compact-status ${compaction.triggered ? 'hot' : ''}`}>
-                  {compaction.triggered
-                    ? `Window is ${compaction.before.pct_used}% full — over the ${compaction.threshold_pct}% threshold, a refresh would trigger.`
-                    : `Window is ${compaction.before.pct_used}% full — under the ${compaction.threshold_pct}% threshold. Preview shown anyway.`}
-                </div>
-
-                <div className="ba-row">
-                  <span className="ba-label">Before</span>
-                  <div className="bar small">
-                    {state.messages.map((m) => (
-                      <div
-                        key={m.index}
-                        className="seg"
-                        style={{
-                          width: `${(100 * m.tokens) / window_}%`,
-                          background: CATEGORY_META[m.category].color,
-                        }}
-                        title={`#${m.index} ${m.role} — ${fmt(m.tokens)} tokens`}
-                      />
-                    ))}
-                    <div
-                      className="seg free"
-                      style={{ width: `${(100 * state.free_tokens) / window_}%`, background: CATEGORY_META.free.color }}
-                    />
-                  </div>
-                  <span className="ba-num">{compaction.before.pct_used}%</span>
-                </div>
-
-                <div className="ba-row">
-                  <span className="ba-label">After</span>
-                  <div className="bar small">
-                    {compaction.after_messages.map((m, i) => (
-                      <div
-                        key={i}
-                        className="seg"
-                        style={{
-                          width: `${(100 * m.tokens) / window_}%`,
-                          background: CATEGORY_META[m.category].color,
-                        }}
-                        title={`${m.role}${m.index != null ? ` #${m.index}` : ''} — ${fmt(m.tokens)} tokens\n${m.preview}`}
-                      />
-                    ))}
-                    <div
-                      className="seg free"
-                      style={{ width: `${(100 * compaction.after.free_tokens) / window_}%`, background: CATEGORY_META.free.color }}
-                    />
-                  </div>
-                  <span className="ba-num">{compaction.after.pct_used}%</span>
-                </div>
-
-                <div className="savings">
-                  <div>
-                    <span className="big">{fmt(compaction.freed_tokens)}</span>
-                    <span className="lbl">tokens freed</span>
-                  </div>
-                  <div>
-                    <span className="big">{compaction.pct_reclaimed}%</span>
-                    <span className="lbl">of window reclaimed</span>
-                  </div>
-                  <div>
-                    <span className="big">{compaction.collapsed_message_count}</span>
-                    <span className="lbl">messages collapsed → 1 summary (~{fmt(compaction.summary_tokens)} tok)</span>
-                  </div>
-                </div>
-              </>
-            )}
-          </section>
-
-          <section className="timeline">
-            <h2>Messages</h2>
-            {state.messages.map((m) => (
-              <div
-                key={m.index}
-                className={`row ${selected?.index === m.index ? 'active' : ''}`}
-                onClick={() => select(m)}
-              >
-                <span
-                  className="swatch"
-                  style={{ background: CATEGORY_META[m.category].color }}
-                />
-                <span className="row-role">
-                  #{m.index} {m.role}
-                  {m.tool_name ? ` · ${m.tool_name}` : ''}
-                  {m.tool_calls?.length
-                    ? ` → ${m.tool_calls.map((t) => t.name).join(', ')}`
-                    : ''}
-                </span>
-                <span className="row-tokens">{fmt(m.tokens)} tok</span>
-                <span className="row-preview">{m.preview}</span>
-              </div>
-            ))}
-          </section>
+          <MessageTimeline messages={state.messages} selected={selected} onSelect={select} />
 
           {selected && (
-            <section className="detail">
-              <h2>
-                Message #{selected.index} — {selected.role}
-                {selected.tool_name ? ` (${selected.tool_name})` : ''}
-              </h2>
-              <p className="hint">
-                {fmt(selected.tokens)} tokens · {fmt(selected.char_count)} chars · occupies
-                positions {fmt(selected.start)}–{fmt(selected.start + selected.tokens)} of the
-                window
-              </p>
-              {detail ? (
-                <>
-                  <div className="toggle">
-                    <button
-                      className={!showTokens ? 'on' : ''}
-                      onClick={() => setShowTokens(false)}
-                    >
-                      Text
-                    </button>
-                    <button
-                      className={showTokens ? 'on' : ''}
-                      onClick={() => setShowTokens(true)}
-                    >
-                      Tokens ({fmt(detail.token_list.length)})
-                    </button>
-                  </div>
-                  {showTokens ? (
-                    <div className="tokens">
-                      {detail.token_list.map((t, i) => (
-                        <span
-                          key={i}
-                          className="token"
-                          style={{ background: TOKEN_COLORS[i % TOKEN_COLORS.length] }}
-                          title={`token ${i} · id ${t.id}`}
-                        >
-                          {t.text.replace(/\n/g, '⏎').replace(/ /g, '·')}
-                        </span>
-                      ))}
-                    </div>
-                  ) : (
-                    <pre className="content">{detail.text}</pre>
-                  )}
-                </>
-              ) : (
-                <p>Loading…</p>
-              )}
-            </section>
+            <MessageDetail
+              selected={selected}
+              detail={detail}
+              showTokens={showTokens}
+              onToggleTokens={setShowTokens}
+            />
           )}
         </>
+      )}
+      </>
       )}
     </div>
   )
