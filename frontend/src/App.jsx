@@ -211,167 +211,167 @@ export default function App() {
       {tab === 'diff' && <DiffView />}
 
       {tab === 'analyzer' && (
-      <>
-      <form
-        className="loader"
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (path.trim()) load(path.trim())
-        }}
-      >
-        <input
-          ref={inputRef}
-          value={path}
-          onChange={(e) => setPath(e.target.value)}
-          placeholder="/absolute/path/to/state.json"
-        />
-        {recents.length > 0 && (
-          <select
-            className="recents"
-            value=""
-            onChange={(e) => {
-              const p = e.target.value
-              if (p) {
+        <>
+          <form
+            className="loader"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (path.trim()) load(path.trim())
+            }}
+          >
+            <input
+              ref={inputRef}
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              placeholder="/absolute/path/to/state.json"
+            />
+            {recents.length > 0 && (
+              <select
+                className="recents"
+                value=""
+                onChange={(e) => {
+                  const p = e.target.value
+                  if (p) {
+                    setPath(p)
+                    load(p)
+                  }
+                }}
+                title="Recently loaded files"
+              >
+                <option value="">Recent…</option>
+                {recents.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button type="submit" disabled={loading}>
+              {loading ? 'Loading…' : 'Load'}
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => fileRef.current?.click()}
+              disabled={loading}
+            >
+              Upload file…
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".json,application/json"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                loadFile(file)
+                e.target.value = '' // allow re-selecting the same file
+              }}
+            />
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                const p = '/home/john/fable5/context_window/sample_state.json'
                 setPath(p)
                 load(p)
-              }
-            }}
-            title="Recently loaded files"
-          >
-            <option value="">Recent…</option>
-            {recents.map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
-        )}
-        <button type="submit" disabled={loading}>
-          {loading ? 'Loading…' : 'Load'}
-        </button>
-        <button
-          type="button"
-          className="ghost"
-          onClick={() => fileRef.current?.click()}
-          disabled={loading}
-        >
-          Upload file…
-        </button>
-        <input
-          ref={fileRef}
-          type="file"
-          accept=".json,application/json"
-          style={{ display: 'none' }}
-          onChange={(e) => {
-            const file = e.target.files?.[0]
-            loadFile(file)
-            e.target.value = '' // allow re-selecting the same file
-          }}
-        />
-        <button
-          type="button"
-          className="ghost"
-          onClick={() => {
-            const p = '/home/john/fable5/context_window/sample_state.json'
-            setPath(p)
-            load(p)
-          }}
-        >
-          Load sample
-        </button>
-      </form>
-      <p className="loader-hint">
-        Tip: press <kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}</kbd>+<kbd>L</kbd>{' '}
-        to jump to the path field, or <strong>Upload file…</strong> to pick a state.json from disk.
-      </p>
+              }}
+            >
+              Load sample
+            </button>
+          </form>
+          <p className="loader-hint">
+            Tip: press <kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}</kbd>+<kbd>L</kbd>{' '}
+            to jump to the path field, or <strong>Upload file…</strong> to pick a state.json from disk.
+          </p>
 
-      <div className="sibling-runs">
-        <button
-          type="button"
-          className="ghost sibling-scan-btn"
-          onClick={loadSiblingRuns}
-          disabled={siblingLoading}
-        >
-          {siblingLoading ? 'Scanning…' : '🔍 Browse sibling runs'}
-        </button>
-        {siblingRuns !== null && siblingRuns.length === 0 && (
-          <span className="sibling-empty">No loadable state files found in sibling projects.</span>
-        )}
-        {siblingRuns !== null && siblingRuns.length > 0 && (
-          <select
-            className="recents sibling-select"
-            value=""
-            onChange={(e) => {
-              const p = e.target.value
-              if (p) { setPath(p); load(p) }
-            }}
-          >
-            <option value="">— pick a run to load —</option>
-            {siblingRuns.map((f) => (
-              <option key={f.path} value={f.path}>
-                [{f.dir}] {f.name} · {f.model} · {f.message_count} msgs
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
-
-      {error && <div className="error">{error}</div>}
-
-      {state && (
-        <>
-          <section className="meta">
-            <div>
-              <span className="k">Model</span> {state.model}
-            </div>
-            <div>
-              <span className="k">Window</span> {fmt(window_)} tokens
-            </div>
-            <div>
-              <span className="k">Used</span> {fmt(state.used_tokens)} ({state.pct_used}%)
-            </div>
-            <div>
-              <span className="k">Free</span> {fmt(state.free_tokens)}
-            </div>
-            <div>
-              <span className="k">Tokenizer</span>{' '}
-              <span className={state.tokenizer_approximate ? 'approx' : ''}>
-                {state.tokenizer}
-              </span>
-              {state.tokenizer_approximate && <span className="approx-tag">approx</span>}
-            </div>
-            {state.tools?.length > 0 && (
-              <div>
-                <span className="k">Tools</span> {state.tools.join(', ')}
-              </div>
+          <div className="sibling-runs">
+            <button
+              type="button"
+              className="ghost sibling-scan-btn"
+              onClick={loadSiblingRuns}
+              disabled={siblingLoading}
+            >
+              {siblingLoading ? 'Scanning…' : '🔍 Browse sibling runs'}
+            </button>
+            {siblingRuns !== null && siblingRuns.length === 0 && (
+              <span className="sibling-empty">No loadable state files found in sibling projects.</span>
             )}
-          </section>
+            {siblingRuns !== null && siblingRuns.length > 0 && (
+              <select
+                className="recents sibling-select"
+                value=""
+                onChange={(e) => {
+                  const p = e.target.value
+                  if (p) { setPath(p); load(p) }
+                }}
+              >
+                <option value="">— pick a run to load —</option>
+                {siblingRuns.map((f) => (
+                  <option key={f.path} value={f.path}>
+                    [{f.dir}] {f.name} · {f.model} · {f.message_count} msgs
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
 
-          <ContextBar state={state} selected={selected} onSelect={select} />
+          {error && <div className="error">{error}</div>}
 
-          <CompactionPanel
-            state={state}
-            keepLastN={keepLastN}
-            thresholdPct={thresholdPct}
-            compaction={compaction}
-            onKeepLastN={setKeepLastN}
-            onThresholdPct={setThresholdPct}
-            onSimulate={runCompaction}
-          />
+          {state && (
+            <>
+              <section className="meta">
+                <div>
+                  <span className="k">Model</span> {state.model}
+                </div>
+                <div>
+                  <span className="k">Window</span> {fmt(window_)} tokens
+                </div>
+                <div>
+                  <span className="k">Used</span> {fmt(state.used_tokens)} ({state.pct_used}%)
+                </div>
+                <div>
+                  <span className="k">Free</span> {fmt(state.free_tokens)}
+                </div>
+                <div>
+                  <span className="k">Tokenizer</span>{' '}
+                  <span className={state.tokenizer_approximate ? 'approx' : ''}>
+                    {state.tokenizer}
+                  </span>
+                  {state.tokenizer_approximate && <span className="approx-tag">approx</span>}
+                </div>
+                {state.tools?.length > 0 && (
+                  <div>
+                    <span className="k">Tools</span> {state.tools.join(', ')}
+                  </div>
+                )}
+              </section>
 
-          <MessageTimeline messages={state.messages} selected={selected} onSelect={select} />
+              <ContextBar state={state} selected={selected} onSelect={select} />
 
-          {selected && (
-            <MessageDetail
-              selected={selected}
-              detail={detail}
-              showTokens={showTokens}
-              onToggleTokens={setShowTokens}
-            />
+              <CompactionPanel
+                state={state}
+                keepLastN={keepLastN}
+                thresholdPct={thresholdPct}
+                compaction={compaction}
+                onKeepLastN={setKeepLastN}
+                onThresholdPct={setThresholdPct}
+                onSimulate={runCompaction}
+              />
+
+              <MessageTimeline messages={state.messages} selected={selected} onSelect={select} />
+
+              {selected && (
+                <MessageDetail
+                  selected={selected}
+                  detail={detail}
+                  showTokens={showTokens}
+                  onToggleTokens={setShowTokens}
+                />
+              )}
+            </>
           )}
         </>
-      )}
-      </>
       )}
     </div>
   )
