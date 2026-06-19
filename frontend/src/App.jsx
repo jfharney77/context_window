@@ -6,6 +6,7 @@ import MessageDetail from './components/MessageDetail'
 import CompactionPanel from './components/CompactionPanel'
 import LiveMonitor from './components/LiveMonitor'
 import DiffView from './components/DiffView'
+import ModelCompare from './components/ModelCompare'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
@@ -32,7 +33,7 @@ export default function App() {
   const [thresholdPct, setThresholdPct] = useState(80)
   const [compaction, setCompaction] = useState(null)
   const [recents, setRecents] = useState(loadRecents)
-  const [tab, setTab] = useState('analyzer') // 'analyzer' | 'live' | 'diff'
+  const [tab, setTab] = useState('analyzer') // 'analyzer' | 'live' | 'diff' | 'models'
   const [siblingRuns, setSiblingRuns] = useState(null) // null = not loaded yet
   const [siblingLoading, setSiblingLoading] = useState(false)
   const inputRef = useRef(null)
@@ -204,11 +205,20 @@ export default function App() {
         >
           Diff
         </button>
+        <button
+          type="button"
+          className={`tab ${tab === 'models' ? 'active' : ''}`}
+          onClick={() => setTab('models')}
+        >
+          Models
+        </button>
       </nav>
 
       {tab === 'live' && <LiveMonitor onFreeze={freezeFromLive} />}
 
       {tab === 'diff' && <DiffView />}
+
+      {tab === 'models' && <ModelCompare />}
 
       {tab === 'analyzer' && (
         <>

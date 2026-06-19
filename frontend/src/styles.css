@@ -816,3 +816,241 @@ h2 {
 .delta-neg {
   color: #3fb950;
 }
+
+/* --- Multi-model comparison ---------------------------------------------- */
+
+.model-compare {
+  margin-bottom: 32px;
+}
+
+.mc-source {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.mc-source input {
+  flex: 1;
+  min-width: 220px;
+  padding: 8px 10px;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  color: #e6edf3;
+  font-family: monospace;
+  font-size: 12px;
+}
+
+.mc-source input:disabled {
+  opacity: 0.45;
+}
+
+.mc-models {
+  margin-bottom: 14px;
+}
+
+.mc-models-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #8b949e;
+  margin-bottom: 6px;
+}
+
+.mc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.mc-chip {
+  padding: 5px 11px;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 14px;
+  color: #8b949e;
+  font-size: 12px;
+  font-family: monospace;
+  cursor: pointer;
+}
+
+.mc-chip.on {
+  background: #1f6feb;
+  border-color: #1f6feb;
+  color: #fff;
+}
+
+.mc-extra {
+  width: 100%;
+  padding: 7px 10px;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  color: #e6edf3;
+  font-family: monospace;
+  font-size: 12px;
+}
+
+.mc-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.mc-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: #8b949e;
+}
+
+.mc-summary {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  margin: 20px 0 14px;
+}
+
+.mc-summary .k {
+  color: #8b949e;
+  text-transform: uppercase;
+  font-size: 11px;
+  margin-right: 5px;
+}
+
+.mc-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.mc-row {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+
+.mc-row-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: #8b949e;
+  margin-bottom: 7px;
+  flex-wrap: wrap;
+}
+
+.mc-model {
+  font-weight: 700;
+  color: #e6edf3;
+  font-size: 14px;
+  font-family: monospace;
+}
+
+.mc-overflow-tag {
+  background: #4d1a1a;
+  border: 1px solid #f85149;
+  color: #f85149;
+  border-radius: 4px;
+  padding: 1px 7px;
+  font-size: 11px;
+}
+
+/* The track spans the widest window across the compared models; every row uses
+   the same scale so usage is comparable. .mc-fill holds the category segments
+   (token usage on that shared scale); .mc-window-line marks where this model's
+   own window ends, so overflow shows as segments spilling past it. */
+.mc-track {
+  position: relative;
+  height: 30px;
+  background: #0d1117;
+  border: 1px solid #21262d;
+  border-radius: 4px;
+  overflow: hidden;
+  margin-bottom: 7px;
+}
+
+.mc-fill {
+  display: flex;
+  height: 100%;
+  width: 100%;
+}
+
+.mc-seg {
+  height: 100%;
+  min-width: 1px;
+}
+
+.mc-window-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #e6edf3;
+  box-shadow: 0 0 0 1px #0d1117;
+}
+
+.mc-row-stats {
+  display: flex;
+  gap: 16px;
+  font-size: 12px;
+  color: #8b949e;
+}
+
+.mc-table-wrap {
+  overflow-x: auto;
+}
+
+.mc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.mc-table th,
+.mc-table td {
+  padding: 8px 12px;
+  text-align: right;
+  border-bottom: 1px solid #21262d;
+  white-space: nowrap;
+}
+
+.mc-table th:first-child,
+.mc-table td:first-child {
+  text-align: left;
+}
+
+.mc-table th {
+  color: #8b949e;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  font-family: monospace;
+  font-weight: 600;
+}
+
+.mc-table tr:last-child td {
+  border-bottom: none;
+}
+
+.mc-table-total {
+  font-weight: 700;
+  background: #0d1117;
+}
+
+.mc-table td:first-child .swatch {
+  margin-right: 6px;
+}

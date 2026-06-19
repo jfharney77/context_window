@@ -78,6 +78,60 @@ _TIKTOKEN_FAMILIES = [
 ]
 
 
+# model-name substring -> published context-window size (tokens). First match
+# wins, so list more specific names before their family prefixes. Used by the
+# multi-model comparison view to size each model's window when the loaded
+# state.json doesn't carry one for that model.
+_MODEL_CONTEXT_WINDOWS = [
+    ("gpt-4o", 128_000),
+    ("gpt-4.1", 1_047_576),
+    ("gpt-4-turbo", 128_000),
+    ("gpt-4-32k", 32_768),
+    ("gpt-4", 8_192),
+    ("gpt-3.5", 16_385),
+    ("gpt-35", 16_385),
+    ("gpt-5", 400_000),
+    ("o1", 200_000),
+    ("o3", 200_000),
+    ("o4-", 200_000),
+    ("claude", 200_000),
+    ("gemini-1.5-pro", 2_000_000),
+    ("gemini-2", 1_000_000),
+    ("gemini-1.5", 1_000_000),
+    ("gemini", 1_000_000),
+    ("llama-3", 128_000),
+    ("llama", 128_000),
+    ("qwen", 32_768),
+    ("mixtral", 32_768),
+    ("mistral", 32_768),
+]
+
+# Sensible default lineup for the multi-model comparison when the caller doesn't
+# name any models: one representative per tokenizer family + window size.
+_DEFAULT_COMPARE_MODELS = [
+    "gpt-4o",
+    "gpt-4",
+    "claude-opus-4-8",
+    "gemini-1.5-pro",
+    "llama-3.1-8b",
+    "qwen2.5",
+    "mistral-7b",
+]
+
+
+def default_context_window(model: str) -> int:
+    """Best-guess published context-window size for a model name.
+
+    Falls back to 128k (the same default the loader uses) for unknown models so
+    the comparison still renders a sensible bar.
+    """
+    m = (model or "").lower()
+    for key, window in _MODEL_CONTEXT_WINDOWS:
+        if key in m:
+            return window
+    return 128_000
+
+
 def _fallback_tokenizer(model: str) -> "Tokenizer":
     """cl100k stand-in for models without a public local tokenizer."""
     if _enc is None:
@@ -620,6 +674,113 @@ def diff_states(req: DiffRequest):
         "b": {**summary_b, "label": req.label_b},
         "delta_by_category": delta,
         "used_delta": summary_b["used_tokens"] - summary_a["used_tokens"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Multi-model comparison — same conversation, different models side by side
+# ---------------------------------------------------------------------------
+
+class CompareModelsRequest(BaseModel):
+    """One conversation, compared across several models.
+
+    Supply the conversation as a server path or uploaded JSON text (same as the
+    other endpoints). ``models`` is the list of model names to compare; when
+    omitted a default lineup spanning the tokenizer families is used. Each
+    model's own published context window is used unless ``window_override`` is
+    set, which pins every model to the same window so the comparison isolates
+    tokenizer differences from window-size differences.
+    """
+    path: str | None = None
+    content: str | None = None
+    models: list[str] | None = None
+    window_override: int | None = None
+
+
+def _summarize_for_model(messages: list[dict], model: str, window: int) -> dict:
+    """Token breakdown of one already-validated message list under one model.
+
+    Re-tokenizes the conversation with ``model``'s resolved tokenizer (counts are
+    content-hash cached per tokenizer, so shared text across models isn't
+    re-encoded) and sizes it against ``window``.
+    """
+    tok = resolve_tokenizer(model)
+    totals: dict[str, int] = {}
+    used = 0
+    for msg in messages:
+        n = count_tokens(message_text(msg), tok)
+        cat = categorize(msg)
+        totals[cat] = totals.get(cat, 0) + n
+        used += n
+    return {
+        "model": model,
+        "tokenizer": tok.name,
+        "tokenizer_approximate": tok.approximate,
+        "context_window_tokens": window,
+        "used_tokens": used,
+        "free_tokens": max(window - used, 0),
+        "pct_used": round(100 * used / window, 2) if window else 0,
+        "fits": used <= window,
+        "overflow_tokens": max(used - window, 0),
+        "totals_by_category": totals,
+    }
+
+
+@app.post("/api/compare_models")
+def compare_models(req: CompareModelsRequest):
+    """Compare how one conversation occupies the context window across models.
+
+    Unlike ``/api/diff`` (two different runs), this holds the conversation fixed
+    and varies the model, so you can see how the same history tokenizes and fits
+    under each candidate — e.g. fits comfortably in a 1M Gemini window but
+    overflows an 8k gpt-4. Returns one summary per model plus the union of
+    categories seen, ordered by token usage (lightest first).
+    """
+    if req.content:
+        try:
+            raw = json.loads(req.content)
+        except json.JSONDecodeError as e:
+            raise HTTPException(400, f"Invalid JSON: {e}")
+    elif req.path:
+        p = Path(req.path).expanduser()
+        if not p.is_file():
+            raise HTTPException(404, f"File not found: {p}")
+        try:
+            raw = json.loads(p.read_text())
+        except json.JSONDecodeError as e:
+            raise HTTPException(400, f"Invalid JSON in {p.name}: {e}")
+    else:
+        raise HTTPException(400, "Provide path or content")
+
+    if not isinstance(raw, dict) or "messages" not in raw:
+        raise HTTPException(400, "state.json must be a JSON object with a 'messages' key")
+    validate_messages(raw["messages"])
+    messages = raw["messages"]
+
+    models = [m.strip() for m in (req.models or _DEFAULT_COMPARE_MODELS) if m and m.strip()]
+    # De-duplicate while preserving order so a repeated name isn't computed twice.
+    seen: set[str] = set()
+    models = [m for m in models if not (m in seen or seen.add(m))]
+    if not models:
+        raise HTTPException(400, "No models to compare")
+
+    results = [
+        _summarize_for_model(
+            messages,
+            model,
+            req.window_override if req.window_override else default_context_window(model),
+        )
+        for model in models
+    ]
+    results.sort(key=lambda r: r["used_tokens"])
+
+    categories = sorted({cat for r in results for cat in r["totals_by_category"]})
+    return {
+        "source_model": raw.get("model", "unknown"),
+        "message_count": len(messages),
+        "window_override": req.window_override,
+        "categories": categories,
+        "models": results,
     }
 
 

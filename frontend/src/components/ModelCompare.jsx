@@ -1,0 +1,295 @@
+import { useState, useRef } from 'react'
+import { CATEGORY_META, fmt } from '../shared'
+
+// Lineup matching the backend's default — one representative per tokenizer
+// family. Users can toggle these or add their own comma-separated names.
+const PRESET_MODELS = [
+    'gpt-4o',
+    'gpt-4',
+    'claude-opus-4-8',
+    'gemini-1.5-pro',
+    'llama-3.1-8b',
+    'qwen2.5',
+    'mistral-7b',
+]
+
+// A single model's row. Every row is drawn on one shared scale (the widest
+// window across the compared models) so token usage is directly comparable
+// between models; a vertical marker shows where *this* model's window ends, so
+// overflow is visible as segments spilling past the line.
+function ModelRow({ m, scaleWindow, categories }) {
+    const pct = (tokens) => (scaleWindow ? (100 * tokens) / scaleWindow : 0)
+    const showLine = m.context_window_tokens < scaleWindow
+    return (
+        <div className="mc-row">
+            <div className="mc-row-head">
+                <span className="mc-model">{m.model}</span>
+                <span className={m.tokenizer_approximate ? 'approx' : ''}>{m.tokenizer}</span>
+                {m.tokenizer_approximate && <span className="approx-tag">approx</span>}
+                {!m.fits && <span className="mc-overflow-tag">overflows by {fmt(m.overflow_tokens)}</span>}
+            </div>
+            <div className="mc-track">
+                <div className="mc-fill">
+                    {categories.map((cat) => {
+                        const tok = m.totals_by_category[cat]
+                        if (!tok) return null
+                        return (
+                            <div
+                                key={cat}
+                                className="mc-seg"
+                                style={{
+                                    width: `${pct(tok)}%`,
+                                    background: CATEGORY_META[cat]?.color ?? '#6b7280',
+                                }}
+                                title={`${CATEGORY_META[cat]?.label ?? cat} — ${fmt(tok)} tokens`}
+                            />
+                        )
+                    })}
+                </div>
+                {showLine && (
+                    <div
+                        className="mc-window-line"
+                        style={{ left: `${pct(m.context_window_tokens)}%` }}
+                        title={`${m.model} window — ${fmt(m.context_window_tokens)} tokens`}
+                    />
+                )}
+            </div>
+            <div className="mc-row-stats">
+                <span className={m.fits ? '' : 'diff-pct-hot'}>
+                    <strong>{fmt(m.used_tokens)}</strong> used
+                </span>
+                <span className={m.pct_used > 80 ? 'diff-pct-hot' : ''}>
+                    <strong>{m.pct_used}%</strong> of {fmt(m.context_window_tokens)}
+                </span>
+                <span><strong>{fmt(m.free_tokens)}</strong> free</span>
+            </div>
+        </div>
+    )
+}
+
+export default function ModelCompare() {
+    const [path, setPath] = useState('')
+    const [content, setContent] = useState(null)
+    const [filename, setFilename] = useState('')
+    const [selected, setSelected] = useState(() => new Set(PRESET_MODELS))
+    const [extra, setExtra] = useState('')
+    const [pinWindow, setPinWindow] = useState(false)
+    const [result, setResult] = useState(null)
+    const [error, setError] = useState(null)
+    const [loading, setLoading] = useState(false)
+    const fileRef = useRef(null)
+
+    function toggle(model) {
+        setSelected((prev) => {
+            const next = new Set(prev)
+            if (next.has(model)) next.delete(model)
+            else next.add(model)
+            return next
+        })
+    }
+
+    async function readFile(file) {
+        const text = await file.text()
+        setContent(text)
+        setFilename(file.name)
+        setPath('')
+    }
+
+    function modelList() {
+        const fromExtra = extra.split(',').map((s) => s.trim()).filter(Boolean)
+        return [...selected, ...fromExtra]
+    }
+
+    async function compare() {
+        setLoading(true)
+        setError(null)
+        setResult(null)
+        try {
+            const models = modelList()
+            if (models.length === 0) throw new Error('Pick at least one model to compare.')
+            const body = {
+                path: content ? null : (path.trim() || null),
+                content: content ?? null,
+                models,
+                // Pin every model to a common window so the bars isolate
+                // tokenizer differences rather than window-size differences.
+                window_override: pinWindow ? 200000 : null,
+            }
+            const res = await fetch('/api/compare_models', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            })
+            const data = await res.json()
+            if (!res.ok) throw new Error(data.detail || res.statusText)
+            setResult(data)
+        } catch (e) {
+            setError(e.message)
+        } finally {
+            setLoading(false)
+        }
+    }
+
+    const canCompare = (path.trim() || content) && modelList().length > 0
+    // Scale every bar to the widest window in the result so they're comparable.
+    const scaleWindow = result
+        ? Math.max(...result.models.map((m) => m.context_window_tokens))
+        : 0
+
+    return (
+        <div className="model-compare">
+            <p className="hint">
+                Load one conversation and see how it tokenizes and fits across different models. Same
+                history, different tokenizers and window sizes — useful for picking a model or
+                predicting where a run will overflow.
+            </p>
+
+            <div className="mc-source">
+                <input
+                    value={content ? filename : path}
+                    onChange={(e) => {
+                        setPath(e.target.value)
+                        setContent(null)
+                    }}
+                    placeholder="/path/to/state.json"
+                    disabled={!!content}
+                />
+                <button type="button" className="ghost" onClick={() => fileRef.current?.click()}>
+                    Upload…
+                </button>
+                {content && (
+                    <button type="button" className="ghost" onClick={() => { setContent(null); setFilename('') }}>✕</button>
+                )}
+                <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => setPath('/home/john/fable5/context_window/sample_state.json')}
+                >
+                    Use sample path
+                </button>
+                <input
+                    ref={fileRef}
+                    type="file"
+                    accept=".json,application/json"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                        const f = e.target.files?.[0]
+                        if (f) readFile(f)
+                        e.target.value = ''
+                    }}
+                />
+            </div>
+
+            <div className="mc-models">
+                <div className="mc-models-label">Models</div>
+                <div className="mc-chips">
+                    {PRESET_MODELS.map((model) => (
+                        <button
+                            key={model}
+                            type="button"
+                            className={`mc-chip ${selected.has(model) ? 'on' : ''}`}
+                            onClick={() => toggle(model)}
+                        >
+                            {model}
+                        </button>
+                    ))}
+                </div>
+                <input
+                    className="mc-extra"
+                    value={extra}
+                    onChange={(e) => setExtra(e.target.value)}
+                    placeholder="add more, comma-separated (e.g. o1, gemini-2.0-flash)"
+                />
+            </div>
+
+            <div className="mc-controls">
+                <label className="mc-checkbox">
+                    <input
+                        type="checkbox"
+                        checked={pinWindow}
+                        onChange={(e) => setPinWindow(e.target.checked)}
+                    />
+                    Pin all to a common 200k window (isolate tokenizer differences)
+                </label>
+                <button onClick={compare} disabled={loading || !canCompare}>
+                    {loading ? 'Comparing…' : 'Compare models →'}
+                </button>
+            </div>
+
+            {error && <div className="error" style={{ marginTop: 12 }}>{error}</div>}
+
+            {result && (
+                <div className="mc-result">
+                    <div className="mc-summary">
+                        <span><span className="k">Source</span> {result.source_model}</span>
+                        <span><span className="k">Messages</span> {result.message_count}</span>
+                        <span><span className="k">Models</span> {result.models.length}</span>
+                        {result.window_override && (
+                            <span><span className="k">Window</span> pinned to {fmt(result.window_override)}</span>
+                        )}
+                    </div>
+
+                    <div className="mc-rows">
+                        {result.models.map((m) => (
+                            <ModelRow key={m.model} m={m} scaleWindow={scaleWindow} categories={result.categories} />
+                        ))}
+                    </div>
+
+                    <div className="legend">
+                        {result.categories.map((cat) => (
+                            <span key={cat} className="legend-item">
+                                <span className="swatch" style={{ background: CATEGORY_META[cat]?.color ?? '#6b7280' }} />
+                                {CATEGORY_META[cat]?.label ?? cat}
+                            </span>
+                        ))}
+                    </div>
+
+                    {/* Side-by-side token counts per category. */}
+                    <div className="mc-table-wrap">
+                        <table className="mc-table">
+                            <thead>
+                                <tr>
+                                    <th>Category</th>
+                                    {result.models.map((m) => (
+                                        <th key={m.model}>{m.model}</th>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {result.categories.map((cat) => (
+                                    <tr key={cat}>
+                                        <td>
+                                            <span className="swatch" style={{ background: CATEGORY_META[cat]?.color ?? '#6b7280' }} />
+                                            {CATEGORY_META[cat]?.label ?? cat}
+                                        </td>
+                                        {result.models.map((m) => (
+                                            <td key={m.model}>{fmt(m.totals_by_category[cat] ?? 0)}</td>
+                                        ))}
+                                    </tr>
+                                ))}
+                                <tr className="mc-table-total">
+                                    <td>Total used</td>
+                                    {result.models.map((m) => (
+                                        <td key={m.model} className={m.fits ? '' : 'diff-pct-hot'}>{fmt(m.used_tokens)}</td>
+                                    ))}
+                                </tr>
+                                <tr>
+                                    <td>Window</td>
+                                    {result.models.map((m) => (
+                                        <td key={m.model}>{fmt(m.context_window_tokens)}</td>
+                                    ))}
+                                </tr>
+                                <tr>
+                                    <td>% used</td>
+                                    {result.models.map((m) => (
+                                        <td key={m.model} className={m.pct_used > 80 ? 'diff-pct-hot' : ''}>{m.pct_used}%</td>
+                                    ))}
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
+        </div>
+    )
+}

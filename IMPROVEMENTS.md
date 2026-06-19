@@ -315,3 +315,105 @@ Quick endpoint check without the UI:
 curl -N "http://localhost:8000/api/watch/stream?path=/tmp/live_state.json&session=test"
 # prints `data: {...}` lines; "waiting" until the file exists, then "update"s.
 ```
+
+
+---
+
+# Improvements: Multi-model comparison view
+
+## Summary
+
+A new **Models** tab compares how *one* conversation occupies the context
+window across *several models at once*. This is distinct from the existing
+**Diff** tab (which compares two different runs): here the conversation is held
+fixed and the *model* varies, so you can see how the same history tokenizes and
+fits under each candidate — e.g. it sits at 3% of a 2M Gemini window but
+*overflows* an 8k `gpt-4`. Useful for picking a model, sizing a budget, or
+predicting where a long run will blow past the window.
+
+Each model is sized against its own published context window (8k for `gpt-4`,
+200k for Claude, 1–2M for Gemini, 128k for Llama/gpt-4o, 32k for Qwen/Mistral),
+and re-tokenized with that model's resolved tokenizer — exact where a public
+local tokenizer exists (OpenAI tiktoken, Qwen/Llama/Mistral via HF) and a
+clearly-labelled `cl100k` approximation otherwise (Claude/Gemini), reusing the
+project's existing `resolve_tokenizer` machinery. An optional toggle pins every
+model to a common 200k window so the bars isolate *tokenizer* differences from
+*window-size* differences.
+
+## Backend (`backend/main.py`)
+
+- **`_MODEL_CONTEXT_WINDOWS`** — substring → published window-size table, and
+  **`default_context_window(model)`** to look it up (falls back to 128k, the
+  same default the loader uses, for unknown models).
+- **`_DEFAULT_COMPARE_MODELS`** — a default lineup (one representative per
+  tokenizer family) used when the request names no models.
+- **`_summarize_for_model(messages, model, window)`** — token breakdown of an
+  already-validated message list under one model. Reuses the existing
+  `resolve_tokenizer` / `count_tokens` (content-hash cached, so text shared
+  across models isn't re-encoded) / `categorize` / `message_text` helpers.
+- **`POST /api/compare_models`** — accepts the conversation as a server `path`
+  or uploaded `content` (same contract as `/api/diff`), plus an optional
+  `models` list and `window_override`. Validates messages once (clear 400 on a
+  malformed entry, like the other loaders), de-duplicates model names, and
+  returns one summary per model — `{ tokenizer, tokenizer_approximate,
+  context_window_tokens, used_tokens, free_tokens, pct_used, fits,
+  overflow_tokens, totals_by_category }` — sorted lightest-first, plus the union
+  of categories seen.
+
+No existing endpoint or behavior was changed.
+
+## Frontend
+
+- **New `frontend/src/components/ModelCompare.jsx`:**
+  - Single source-conversation input (path or file upload), mirroring the Diff
+    tab's pattern.
+  - Toggleable model **chips** (the default lineup) plus a free-text field for
+    extra comma-separated model names, and the "pin to common 200k window"
+    checkbox.
+  - Per-model rows drawn on **one shared scale** (the widest window across the
+    compared models) so usage is directly comparable; a vertical marker shows
+    where each model's *own* window ends, so overflow reads as segments spilling
+    past the line. Category colors reuse the shared `CATEGORY_META`.
+  - A side-by-side category × model token table with totals, window, and % rows.
+- **`frontend/src/App.jsx`:** added the **Models** tab alongside Analyzer / Live
+  / Diff.
+- **`frontend/src/styles.css`:** added `.model-compare`, `.mc-chip`, `.mc-track`
+  / `.mc-fill` / `.mc-window-line`, `.mc-table`, etc., in the existing dark
+  palette (reusing `.approx`/`.diff-pct-hot`/`.swatch`).
+
+## Tests (`backend/test_main.py`)
+
+Seven tests for `/api/compare_models`: default lineup + lightest-first sort,
+per-model window sizing, `window_override` pinning, overflow flagging
+(`fits`/`overflow_tokens`/zero free), model de-duplication, the missing-source
+400, and per-message validation 400.
+
+## How to test
+
+```bash
+cd backend
+.venv/bin/python -m pytest -v        # full suite incl. the 7 new tests
+```
+
+> Note: the suite was authored but **could not be executed in the sandboxed
+> session it was written in** (Python/npm execution was blocked by the session's
+> permission policy). Run the command above to confirm before relying on it.
+
+In the UI: **Models** tab → Load sample / upload a `state.json` → pick a few
+models → **Compare models →**. Or without the UI:
+
+```bash
+curl -s localhost:8000/api/compare_models \
+  -H 'Content-Type: application/json' \
+  -d '{"path":"/home/john/fable5/context_window/sample_state.json",
+       "models":["gpt-4","gpt-4o","claude-opus-4-8","gemini-1.5-pro"]}' | jq
+```
+
+## What remains / known limits
+
+- Window sizes and the model→tokenizer mapping are substring tables — a brand
+  new model name falls back to 128k + the `cl100k` approximation until added.
+- Claude/Gemini counts remain approximate (no public local tokenizer); the UI
+  labels them `approx`, consistent with the Analyzer.
+- The comparison is over the conversation messages only; it doesn't model
+  per-model system-prompt or tool-schema overhead beyond what's in the file.
