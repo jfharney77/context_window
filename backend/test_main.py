@@ -138,6 +138,87 @@ def test_valid_message_with_tool_calls_still_loads(client, tmp_path):
     assert body["used_tokens"] > 0
 
 
+# --- progressive (streaming) load ------------------------------------------
+
+def _parse_sse(text):
+    """Collect the JSON objects from a `data:`-framed SSE response body."""
+    return [
+        json.loads(line[len("data: "):])
+        for line in text.splitlines()
+        if line.startswith("data: ")
+    ]
+
+
+def test_load_stream_emits_start_progress_complete(client, tmp_path):
+    state = {
+        "model": "gpt-4o",
+        "context_window_tokens": 1000,
+        "messages": [
+            {"role": "system", "content": "You are a helpful agent."},
+            {"role": "human", "content": "What is the capital of France?"},
+            {"role": "ai", "content": "Paris."},
+        ],
+    }
+    r = client.get("/api/load_stream", params={"path": write_state(tmp_path, state)})
+    assert r.status_code == 200
+    events = _parse_sse(r.text)
+    types = [e["type"] for e in events]
+    assert types[0] == "start"
+    assert types[-1] == "complete"
+    assert "progress" in types
+
+    start = events[0]
+    assert start["total_messages"] == 3
+    assert start["model"] == "gpt-4o"
+    assert start["context_window_tokens"] == 1000
+
+    complete = events[-1]
+    # The complete payload matches what the blocking /api/load returns.
+    blocking = load(client, tmp_path, state).json()
+    assert complete["used_tokens"] == blocking["used_tokens"]
+    assert len(complete["messages"]) == 3
+    assert complete["totals_by_category"] == blocking["totals_by_category"]
+
+
+def test_load_stream_progress_messages_cover_all(client, tmp_path):
+    # Across many messages the per-batch `messages` arrays reconstruct the whole
+    # conversation in order, and the final running total matches `complete`.
+    msgs = [{"role": "human", "content": f"message number {i}"} for i in range(120)]
+    r = client.get("/api/load_stream",
+                   params={"path": write_state(tmp_path, {"model": "gpt-4o", "messages": msgs})})
+    events = _parse_sse(r.text)
+    streamed = [m for e in events if e["type"] == "progress" for m in e["messages"]]
+    assert [m["index"] for m in streamed] == list(range(120))
+    complete = events[-1]
+    assert sum(m["tokens"] for m in streamed) == complete["used_tokens"]
+
+
+def test_load_stream_commits_state_for_drilldown(client, tmp_path):
+    state = {"model": "gpt-4o", "messages": [{"role": "human", "content": "hello world"}]}
+    client.get("/api/load_stream", params={"path": write_state(tmp_path, state)})
+    # After a streamed load the per-token drill-down endpoint works, proving the
+    # singleton state was committed.
+    r = client.get("/api/message/0")
+    assert r.status_code == 200
+    assert r.json()["token_list"]
+
+
+def test_load_stream_missing_file_emits_error_event(client):
+    r = client.get("/api/load_stream", params={"path": "/no/such/state.json"})
+    assert r.status_code == 200  # error is in-stream, not an HTTP error
+    events = _parse_sse(r.text)
+    assert events[-1]["type"] == "error"
+    assert "File not found" in events[-1]["detail"]
+
+
+def test_load_stream_invalid_message_emits_error_event(client, tmp_path):
+    state = {"model": "gpt-4o", "messages": [{"role": "ai", "content": 123}]}
+    r = client.get("/api/load_stream", params={"path": write_state(tmp_path, state)})
+    events = _parse_sse(r.text)
+    assert events[-1]["type"] == "error"
+    assert "message[0]" in events[-1]["detail"]
+
+
 # --- multi-model comparison ------------------------------------------------
 
 def _compare(client, tmp_path, state, **body):

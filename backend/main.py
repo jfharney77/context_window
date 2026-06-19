@@ -386,6 +386,108 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
     return summary, full_messages, tok
 
 
+# Messages are tokenized in batches of this size; the streaming loader emits one
+# SSE progress event per batch so the UI fills the context bar as the (possibly
+# huge) file is processed rather than blocking until the last message is done.
+_STREAM_BATCH = 50
+
+
+def _build_summary_streaming(raw):
+    """Generator form of `_build_summary` for progressive loading.
+
+    Validates the whole file up front (same contract as `_build_summary`, so a
+    malformed entry still yields a clean 400 before any work), then yields the
+    identical per-message entries in batches alongside running totals, and
+    finally commits the result to the singleton state and yields the complete
+    summary. Each yielded value is a plain dict ready to be SSE-framed:
+
+    - ``{type: "start", model, timestamp, tools, context_window_tokens,
+       total_messages, tokenizer, tokenizer_approximate}`` — metadata, emitted
+       before any tokenizing so the UI can render the shell immediately.
+    - ``{type: "progress", processed, total, used_tokens, totals_by_category,
+       messages}`` — one per batch; ``messages`` is just that batch's entries.
+    - ``{type: "complete", <full summary>}`` — the same payload `/api/load`
+      returns; emitted only after the singleton state is committed so the
+      drill-down endpoints work immediately afterwards.
+    """
+    global _state, _messages, _tok
+    if not isinstance(raw, dict):
+        raise HTTPException(400, f"state.json must be a JSON object, got {type(raw).__name__}")
+    if "messages" not in raw:
+        raise HTTPException(400, "state.json has no 'messages' key")
+    validate_messages(raw["messages"])
+
+    tok = resolve_tokenizer(raw.get("model", ""))
+    msgs = raw["messages"]
+    total = len(msgs)
+    window = raw.get("context_window_tokens", 128_000)
+
+    yield {
+        "type": "start",
+        "model": raw.get("model", "unknown"),
+        "timestamp": raw.get("timestamp"),
+        "tools": raw.get("tools", []),
+        "context_window_tokens": window,
+        "total_messages": total,
+        "tokenizer": tok.name,
+        "tokenizer_approximate": tok.approximate,
+    }
+
+    full_messages: list[dict] = []
+    summaries = []
+    totals: dict[str, int] = {}
+    running = 0
+    batch: list[dict] = []
+    for i, msg in enumerate(msgs):
+        text = message_text(msg)
+        n = count_tokens(text, tok)
+        cat = categorize(msg)
+        totals[cat] = totals.get(cat, 0) + n
+        entry = {
+            "index": i,
+            "role": msg.get("role"),
+            "category": cat,
+            "tool_name": msg.get("tool_name"),
+            "tool_calls": msg.get("tool_calls"),
+            "tokens": n,
+            "start": running,
+            "preview": text[:200],
+            "char_count": len(text),
+        }
+        running += n
+        full_messages.append({**entry, "text": text})
+        summaries.append(entry)
+        batch.append(entry)
+        if len(batch) >= _STREAM_BATCH or i == total - 1:
+            yield {
+                "type": "progress",
+                "processed": i + 1,
+                "total": total,
+                "used_tokens": running,
+                "totals_by_category": dict(totals),
+                "messages": batch,
+            }
+            batch = []
+
+    summary = {
+        "model": raw.get("model", "unknown"),
+        "timestamp": raw.get("timestamp"),
+        "tools": raw.get("tools", []),
+        "context_window_tokens": window,
+        "used_tokens": running,
+        "free_tokens": max(window - running, 0),
+        "pct_used": round(100 * running / window, 2) if window else 0,
+        "totals_by_category": totals,
+        "tokenizer": tok.name,
+        "tokenizer_approximate": tok.approximate,
+        "messages": summaries,
+    }
+    # Commit to the singleton state (like `_ingest_state`) only after a clean
+    # pass, so per-token drill-down works on the just-streamed conversation.
+    _state, _messages, _tok = raw, full_messages, tok
+    yield {"type": "complete", **summary}
+
+
 def _ingest_state(raw) -> dict:
     """Validate, tokenize, and store a parsed state.json, returning the summary.
 
@@ -442,6 +544,53 @@ def load_content(req: LoadContentRequest):
     except json.JSONDecodeError as e:
         raise HTTPException(400, f"Invalid JSON: {e}")
     return _ingest_state(raw)
+
+
+@app.get("/api/load_stream")
+async def load_stream(path: str):
+    """Progressively load a (possibly large) state.json over Server-Sent Events.
+
+    Same pipeline and result as `/api/load`, but instead of blocking until the
+    whole file is tokenized it streams ``start``/``progress``/``complete`` events
+    (see `_build_summary_streaming`) so the UI can fill the context bar as the
+    file is processed. On a clean pass it commits the loaded state to the same
+    singleton `/api/load` uses, so per-token drill-down works afterwards. Errors
+    (missing file, bad JSON, schema) are delivered as an in-stream
+    ``{type: "error", detail}`` event so the client can show them without having
+    to read a non-200 body off an EventSource.
+
+    The stream ends after ``complete``/``error``; the client must close the
+    EventSource on those events (otherwise the browser auto-reconnects).
+    """
+    target = Path(path).expanduser()
+
+    async def gen():
+        if not target.is_file():
+            yield _sse({"type": "error", "detail": f"File not found: {target}"})
+            return
+        try:
+            raw = json.loads(target.read_text())
+        except json.JSONDecodeError as e:
+            yield _sse({"type": "error", "detail": f"Invalid JSON: {e}"})
+            return
+        try:
+            for event in _build_summary_streaming(raw):
+                yield _sse(event)
+                # Yield control between batches so a huge file doesn't starve the
+                # event loop (and the bytes flush incrementally to the browser).
+                await asyncio.sleep(0)
+        except HTTPException as e:
+            yield _sse({"type": "error", "detail": str(e.detail)})
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.post("/api/compact")

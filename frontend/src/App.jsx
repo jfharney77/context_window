@@ -29,6 +29,7 @@ export default function App() {
   const [detail, setDetail] = useState(null) // full message + token_list
   const [showTokens, setShowTokens] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [loadProgress, setLoadProgress] = useState(null) // {processed,total} while streaming
   const [keepLastN, setKeepLastN] = useState(4)
   const [thresholdPct, setThresholdPct] = useState(80)
   const [compaction, setCompaction] = useState(null)
@@ -98,6 +99,7 @@ export default function App() {
     setSelected(null)
     setDetail(null)
     setShowTokens(false)
+    setLoadProgress(null)
   }
 
   function applyLoaded(data) {
@@ -122,6 +124,81 @@ export default function App() {
       setState(null)
     } finally {
       setLoading(false)
+    }
+  }
+
+  // Progressive load: stream the server-side parse+tokenize over SSE so a large
+  // state.json fills the context bar as it's processed instead of blocking on a
+  // single big response. Falls back to the blocking `load` if SSE never yields a
+  // usable frame (proxy/transport issue). The matching `/api/load_stream`
+  // endpoint commits the same singleton state `/api/load` does, so per-token
+  // drill-down works once the stream completes.
+  function loadStream(p) {
+    beginLoad()
+    let partial = null
+    let done = false // set on complete/error so onerror knows not to re-load
+    const es = new EventSource(`/api/load_stream?path=${encodeURIComponent(p)}`)
+
+    es.onmessage = (e) => {
+      let ev
+      try {
+        ev = JSON.parse(e.data)
+      } catch {
+        return
+      }
+      if (ev.type === 'start') {
+        partial = {
+          model: ev.model,
+          timestamp: ev.timestamp,
+          tools: ev.tools,
+          context_window_tokens: ev.context_window_tokens,
+          used_tokens: 0,
+          free_tokens: ev.context_window_tokens,
+          pct_used: 0,
+          totals_by_category: {},
+          tokenizer: ev.tokenizer,
+          tokenizer_approximate: ev.tokenizer_approximate,
+          messages: [],
+        }
+        setState(partial)
+        setCompaction(null)
+        setLoadProgress({ processed: 0, total: ev.total_messages })
+      } else if (ev.type === 'progress' && partial) {
+        const w = partial.context_window_tokens || 0
+        partial = {
+          ...partial,
+          used_tokens: ev.used_tokens,
+          free_tokens: Math.max(w - ev.used_tokens, 0),
+          pct_used: w ? Math.round((10000 * ev.used_tokens) / w) / 100 : 0,
+          totals_by_category: ev.totals_by_category,
+          messages: [...partial.messages, ...ev.messages],
+        }
+        setState(partial)
+        setLoadProgress({ processed: ev.processed, total: ev.total })
+      } else if (ev.type === 'complete') {
+        done = true
+        es.close()
+        const { type, ...summary } = ev
+        applyLoaded(summary)
+        setLoadProgress(null)
+        setLoading(false)
+        rememberRecent(p)
+      } else if (ev.type === 'error') {
+        done = true
+        es.close()
+        setError(ev.detail)
+        setState(null)
+        setLoadProgress(null)
+        setLoading(false)
+      }
+    }
+
+    es.onerror = () => {
+      es.close()
+      if (done) return
+      // Stream broke before completing — fall back to the blocking loader so the
+      // user still gets a result.
+      load(p)
     }
   }
 
@@ -155,7 +232,7 @@ export default function App() {
     setTab('analyzer')
     if (p) {
       setPath(p)
-      load(p)
+      loadStream(p)
     }
   }
 
@@ -278,7 +355,7 @@ export default function App() {
             className="loader"
             onSubmit={(e) => {
               e.preventDefault()
-              if (path.trim()) load(path.trim())
+              if (path.trim()) loadStream(path.trim())
             }}
           >
             <input
@@ -295,7 +372,7 @@ export default function App() {
                   const p = e.target.value
                   if (p) {
                     setPath(p)
-                    load(p)
+                    loadStream(p)
                   }
                 }}
                 title="Recently loaded files"
@@ -336,7 +413,7 @@ export default function App() {
               onClick={() => {
                 const p = '/home/john/fable5/context_window/sample_state.json'
                 setPath(p)
-                load(p)
+                loadStream(p)
               }}
             >
               Load sample
@@ -346,6 +423,22 @@ export default function App() {
             Tip: press <kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}</kbd>+<kbd>L</kbd>{' '}
             to jump to the path field, or <strong>Upload file…</strong> to pick a state.json from disk.
           </p>
+
+          {loadProgress && loadProgress.total > 0 && (
+            <div className="load-progress" role="progressbar"
+                 aria-valuemin={0} aria-valuemax={loadProgress.total}
+                 aria-valuenow={loadProgress.processed}>
+              <div className="load-progress-track">
+                <div
+                  className="load-progress-fill"
+                  style={{ width: `${Math.round((100 * loadProgress.processed) / loadProgress.total)}%` }}
+                />
+              </div>
+              <span className="load-progress-label">
+                Tokenizing {fmt(loadProgress.processed)} / {fmt(loadProgress.total)} messages…
+              </span>
+            </div>
+          )}
 
           <div className="sibling-runs">
             <button
@@ -365,7 +458,7 @@ export default function App() {
                 value=""
                 onChange={(e) => {
                   const p = e.target.value
-                  if (p) { setPath(p); load(p) }
+                  if (p) { setPath(p); loadStream(p) }
                 }}
               >
                 <option value="">— pick a run to load —</option>

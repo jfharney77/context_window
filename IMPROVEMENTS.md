@@ -522,3 +522,81 @@ drill-down selection without clicking.
   arrows stop at the last real message.
 - No Up/Down or Home/End bindings yet; the same mechanism could be extended to
   jump to the first/last block or to mirror the MessageTimeline list.
+
+## [Performance] Streaming state loading
+
+Large `state.json` files used to block the UI: `/api/load` parsed, validated,
+and **tokenized every message** before returning a single big response, so the
+user stared at "Loading…" with nothing on screen until the slowest part
+(encoding thousands of messages) finished. This adds a progressive loader that
+streams the tokenize pass over Server-Sent Events, filling the context bar as it
+goes.
+
+**Backend (`backend/main.py`)**
+- `_build_summary_streaming(raw)` — a generator twin of `_build_summary`. It
+  validates the whole file up front (same 400 contract, so a malformed entry
+  still fails cleanly before any work), then yields:
+  - `start` — model / window / `total_messages` / tokenizer metadata, emitted
+    before any tokenizing so the UI can render the shell immediately;
+  - `progress` — one event per `_STREAM_BATCH` (50) messages, carrying that
+    batch's per-message entries plus the running `used_tokens` and
+    `totals_by_category`;
+  - `complete` — the exact payload `/api/load` returns. It is emitted only
+    *after* the singleton `_state`/`_messages`/`_tok` is committed, so per-token
+    drill-down (`/api/message/{i}`) works the moment the stream finishes.
+- `GET /api/load_stream?path=…` — wraps that generator in a `StreamingResponse`
+  with the same SSE headers the live-watch endpoint uses (`X-Accel-Buffering:
+  no`, etc.). It reads/parses the file, then iterates the generator,
+  `await asyncio.sleep(0)` between batches so a huge file doesn't starve the
+  event loop and bytes flush incrementally. Errors (missing file, bad JSON,
+  schema) are delivered as an in-stream `{type:"error",detail}` event rather
+  than a non-200 body, since an `EventSource` can't read a non-200 body.
+- `/api/load`, `/api/load_content`, and every other endpoint are untouched —
+  the blocking path still exists and behaves identically.
+
+**Frontend (`frontend/src/App.jsx`, `ContextBar.jsx` is reused as-is)**
+- `loadStream(p)` opens an `EventSource` to `/api/load_stream`. On `start` it
+  builds a partial state (0 used, empty messages) and renders the shell; each
+  `progress` event appends that batch to `messages` and updates
+  `used_tokens`/`free_tokens`/`pct_used`/`totals_by_category`, so the existing
+  `ContextBar` (which already reads those fields) animates as it fills. `complete`
+  swaps in the authoritative summary via `applyLoaded`, records the recent path,
+  and closes the stream; `error` surfaces the detail.
+- The client closes the `EventSource` on `complete`/`error` (otherwise the
+  browser auto-reconnects and re-runs the load). `onerror` before completion
+  falls back to the original blocking `load(p)`, so anything that breaks SSE
+  (a proxy that buffers, no SSE support) still produces a result.
+- All path-based entry points now route through `loadStream`: the path form,
+  the Recent… and sibling-run pickers, "Load sample", and the Live Monitor
+  freeze handoff. File **upload** still uses the blocking `/api/load_content`
+  (the content is already in the browser, so there's nothing to stream).
+
+**UI (`frontend/src/App.jsx`, `frontend/src/styles.css`)**
+- A thin `.load-progress` bar under the loader shows
+  "Tokenizing N / M messages…" and fills as `progress` events land; it carries
+  `role="progressbar"` with live `aria-value*`. It only renders while a stream
+  is in flight with a known total.
+
+**Tests (`backend/test_main.py`)**
+- New cases parse the SSE body and assert: `start`→`progress`→`complete`
+  ordering and `total_messages`; the `complete` payload matches the blocking
+  `/api/load` (`used_tokens`, `totals_by_category`, message count); the
+  per-batch `messages` reconstruct all indices in order and sum to
+  `used_tokens`; the singleton state is committed (drill-down works after a
+  streamed load); and missing-file / invalid-message both arrive as in-stream
+  `error` events with the expected detail.
+
+> Note: in this session the environment gated Python execution (the
+> `cd backend && .venv/bin/python -m pytest -q` calls required an approval that
+> wasn't granted), so the new tests were written against the existing contract
+> but not auto-run here. Run that command to confirm green before relying on it.
+
+**What remains / known limits**
+- The file is still `json.loads`-ed whole before streaming begins — only the
+  tokenize pass (the expensive part) is progressive, not the JSON parse. A truly
+  incremental parser (`ijson`) would let the very first messages appear before
+  the whole file is read; not done here to keep the change small and the parse
+  is fast relative to tokenizing.
+- Upload (`/api/load_content`) stays blocking; streaming a POST body would need
+  `fetch` + `ReadableStream` rather than `EventSource`.
+- Batch size (50) is a fixed constant, not adaptive to message size.
