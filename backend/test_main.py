@@ -294,6 +294,102 @@ def test_compare_models_validates_messages(client, tmp_path):
     assert "message[0]" in r.json()["detail"]
 
 
+# --- compaction preview ----------------------------------------------------
+
+def test_compaction_preview_requires_loaded_state(client):
+    main._messages.clear()
+    r = client.post("/api/compaction_preview", json={})
+    assert r.status_code == 400
+
+
+def test_compaction_preview_lists_candidates_oldest_first(client, tmp_path):
+    # system + last-N kept; the middle messages are the eviction candidates,
+    # listed oldest-first.
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "context_window_tokens": 1000,
+        "messages": [
+            {"role": "system", "content": "sys"},
+            {"role": "human", "content": "first question here"},
+            {"role": "ai", "content": "first answer here"},
+            {"role": "human", "content": "second question here"},
+            {"role": "ai", "content": "second answer here"},
+            {"role": "human", "content": "latest question"},
+            {"role": "ai", "content": "latest answer"},
+        ],
+    })
+    r = client.post("/api/compaction_preview", json={"keep_last_n": 2, "threshold_pct": 80})
+    assert r.status_code == 200
+    body = r.json()
+    # 7 messages, keep system (idx 0) + last 2 (idx 5,6) -> candidates 1..4.
+    assert body["candidate_count"] == 4
+    assert [p["index"] for p in body["plan"]] == [1, 2, 3, 4]
+    assert all(p["fate"] == "summarize" for p in body["plan"])
+    # cumulative_reclaimed is monotonically non-decreasing down the plan.
+    reclaimed = [p["cumulative_reclaimed"] for p in body["plan"]]
+    assert reclaimed == sorted(reclaimed)
+
+
+def test_compaction_preview_triggered_and_recommended_set(client, tmp_path):
+    # A conversation that overflows a tiny threshold: the preview should trigger
+    # and recommend a prefix of the oldest candidates.
+    msgs = [{"role": "system", "content": "sys"}]
+    msgs += [{"role": "human", "content": "word " * 50} for _ in range(8)]
+    msgs += [{"role": "ai", "content": "tail"}]
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "context_window_tokens": 1000,
+        "messages": msgs,
+    })
+    r = client.post("/api/compaction_preview", json={"keep_last_n": 1, "threshold_pct": 50})
+    body = r.json()
+    assert body["triggered"] is True
+    assert body["over_tokens"] > 0
+    rec = body["recommended_drop_count"]
+    assert rec is not None and rec >= 1
+    # The first `rec` entries are flagged recommended; the rest are not, and the
+    # rec-th entry is the first that brings usage back under the threshold.
+    assert all(p["in_recommended_set"] for p in body["plan"][:rec])
+    assert all(not p["in_recommended_set"] for p in body["plan"][rec:])
+    assert body["plan"][rec - 1]["brings_under_threshold"] is True
+
+
+def test_compaction_preview_not_triggered_when_under_threshold(client, tmp_path):
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "context_window_tokens": 1_000_000,
+        "messages": [
+            {"role": "system", "content": "sys"},
+            {"role": "human", "content": "a short question"},
+            {"role": "ai", "content": "a short answer"},
+            {"role": "human", "content": "another"},
+        ],
+    })
+    r = client.post("/api/compaction_preview", json={"keep_last_n": 1, "threshold_pct": 80})
+    body = r.json()
+    assert body["triggered"] is False
+    assert body["over_tokens"] == 0
+    # Already under -> recommended_drop_count is 0 (nothing needs to go).
+    assert body["recommended_drop_count"] == 0
+
+
+def test_compaction_preview_no_candidates_when_keep_covers_all(client, tmp_path):
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "system", "content": "sys"},
+            {"role": "human", "content": "hi"},
+            {"role": "ai", "content": "hello"},
+        ],
+    })
+    # keep_last_n large enough to cover every non-system message.
+    r = client.post("/api/compaction_preview", json={"keep_last_n": 10})
+    body = r.json()
+    assert body["candidate_count"] == 0
+    assert body["plan"] == []
+    assert body["reclaimable_tokens"] == 0
+
+
 # --- markdown export -------------------------------------------------------
 
 def test_export_markdown_requires_loaded_state(client):

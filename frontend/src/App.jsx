@@ -4,6 +4,7 @@ import ContextBar from './components/ContextBar'
 import MessageTimeline from './components/MessageTimeline'
 import MessageDetail from './components/MessageDetail'
 import CompactionPanel from './components/CompactionPanel'
+import CompactionPreview from './components/CompactionPreview'
 import LiveMonitor from './components/LiveMonitor'
 import DiffView from './components/DiffView'
 import ModelCompare from './components/ModelCompare'
@@ -33,6 +34,7 @@ export default function App() {
   const [keepLastN, setKeepLastN] = useState(4)
   const [thresholdPct, setThresholdPct] = useState(80)
   const [compaction, setCompaction] = useState(null)
+  const [preview, setPreview] = useState(null)
   const [recents, setRecents] = useState(loadRecents)
   const [tab, setTab] = useState('analyzer') // 'analyzer' | 'live' | 'diff' | 'models'
   const [siblingRuns, setSiblingRuns] = useState(null) // null = not loaded yet
@@ -79,6 +81,36 @@ export default function App() {
     window.addEventListener('keydown', onArrow)
     return () => window.removeEventListener('keydown', onArrow)
   }, [tab, state, selected])
+
+  // Keep the compaction preview in sync with the loaded state and the
+  // keep-last-N / threshold controls. Only runs once a load has fully committed
+  // (guarded on !loading so streaming partial frames don't query stale backend
+  // state), debounced so dragging the sliders doesn't spam the endpoint.
+  useEffect(() => {
+    if (!state || loading) {
+      setPreview(null)
+      return
+    }
+    const ctrl = new AbortController()
+    const t = setTimeout(async () => {
+      try {
+        const res = await fetch('/api/compaction_preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ keep_last_n: keepLastN, threshold_pct: thresholdPct }),
+          signal: ctrl.signal,
+        })
+        const data = await res.json()
+        if (res.ok) setPreview(data)
+      } catch {
+        // aborted or transient — leave the previous preview in place
+      }
+    }, 150)
+    return () => {
+      clearTimeout(t)
+      ctrl.abort()
+    }
+  }, [state, loading, keepLastN, thresholdPct])
 
   function rememberRecent(p) {
     setRecents((prev) => {
@@ -511,6 +543,8 @@ export default function App() {
               </section>
 
               <ContextBar state={state} selected={selected} onSelect={select} />
+
+              <CompactionPreview preview={preview} />
 
               <CompactionPanel
                 state={state}

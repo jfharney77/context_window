@@ -600,3 +600,81 @@ goes.
 - Upload (`/api/load_content`) stays blocking; streaming a POST body would need
   `fetch` + `ReadableStream` rather than `EventSource`.
 - Batch size (50) is a fixed constant, not adaptive to message size.
+
+# [UX] Compaction preview panel
+
+A proactive panel that, once context usage crosses a configurable threshold,
+shows **which messages would be summarised first** — in eviction order — so you
+can decide whether to act *before* a run actually hits the limit. Where the
+existing Compaction simulator answers "how much would a refresh reclaim", this
+answers "what would it touch, and what's the minimum to get back under".
+
+## What it does
+
+In the **Analyzer**, above the existing Compaction simulator, a new
+**Compaction preview — what gets summarised first** panel appears once a
+`state.json` is loaded. It is driven by the same **keep last N** /
+**threshold** sliders the simulator already uses, and refreshes live as you drag
+them.
+
+- A **status line** states whether the window is over the threshold. When it is,
+  it names the minimum number of oldest messages to summarise to get back under
+  (e.g. *"over the 80% threshold by 6,142 tokens — summarising the 3 oldest
+  messages would bring it back under"*). When under, it shows what *would* go
+  first if it crossed.
+- An **eviction list** ranks the candidate messages oldest-first (the order a
+  real compactor would summarise them), each row showing its index, category
+  (colour-dotted), tool name, preview, token count, and the **projected window
+  usage after** summarising up to that point. The recommended minimal set is
+  highlighted.
+- Candidates are everything that *isn't* kept verbatim: system messages and the
+  last N are always preserved, matching the simulator's keep rule, so the two
+  panels never disagree about what's safe.
+
+## Backend
+
+`POST /api/compaction_preview` (reuses the existing `CompactRequest` body:
+`keep_last_n`, `threshold_pct`, `summary_ratio`) operates on the currently-loaded
+state and returns:
+
+- `triggered`, `threshold_tokens`, `over_tokens` — threshold-crossing state and
+  how many tokens over it is.
+- `plan` — one entry per eviction candidate (oldest-first) with `tokens`,
+  `cumulative_reclaimed`, `used_after` / `pct_used_after`,
+  `brings_under_threshold`, and `in_recommended_set`.
+- `recommended_drop_count` — smallest prefix of oldest candidates whose
+  summarisation gets usage back under the threshold (`0` when already under,
+  `null` when even summarising them all isn't enough).
+- `reclaimable_tokens`, `candidate_count` — the worst-case total reclaim and how
+  many messages are eligible.
+
+Reclaim accounting mirrors `/api/compact`: a summarised block keeps
+`summary_ratio` (default 0.2) of its tokens, so walking the prefix gives the
+incremental savings. No re-tokenizing — it sums the already-counted per-message
+tokens, so it's cheap enough to refresh on every slider tick (the frontend
+debounces 150 ms and aborts in-flight requests for good measure).
+
+## Frontend
+
+New `components/CompactionPreview.jsx`, rendered above `CompactionPanel`. `App`
+auto-fetches the preview in a `useEffect` keyed on `[state, loading, keepLastN,
+thresholdPct]`, guarded on `!loading` so streaming partial frames don't query
+stale backend state (the singleton is only committed on stream `complete`).
+
+## Tests
+
+Five new backend tests in `test_main.py`: requires-loaded-state 400,
+candidates listed oldest-first with monotonic cumulative reclaim, triggered case
+with a correctly-flagged recommended set, the not-triggered case
+(`recommended_drop_count == 0`), and the no-candidates case when keep-last-N
+covers everything.
+
+## Limitations / what remains
+
+- The preview models the same single-summary-block strategy as the simulator;
+  it doesn't yet preview alternative strategies (e.g. drop-without-summary, or
+  per-message summary ratios).
+- There's no "apply" — it's advisory. Acting on it still means running the
+  simulator or a real compaction in the agent.
+- `summary_ratio` isn't exposed as a slider in this panel; it uses the request
+  default (0.2), matching the simulator.

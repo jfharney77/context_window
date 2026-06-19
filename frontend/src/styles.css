@@ -348,6 +348,82 @@ h2 {
   color: #8b949e;
 }
 
+.evict-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.evict-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  font-size: 13px;
+  border-bottom: 1px solid #21262d;
+}
+
+.evict-row:last-child {
+  border-bottom: none;
+}
+
+.evict-row.recommended {
+  background: #2a1e0d;
+  border-left: 3px solid #9e6a1e;
+  padding-left: 9px;
+}
+
+.evict-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.evict-idx {
+  color: #8b949e;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.evict-cat {
+  color: #e6edf3;
+  flex: none;
+}
+
+.evict-tool {
+  color: #f59e0b;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  flex: none;
+}
+
+.evict-preview {
+  color: #8b949e;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.evict-tokens {
+  color: #e6edf3;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.evict-after {
+  color: #3fb950;
+  font-variant-numeric: tabular-nums;
+  width: 64px;
+  text-align: right;
+  flex: none;
+}
+
 .timeline {
   margin-bottom: 28px;
 }

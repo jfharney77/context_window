@@ -682,6 +682,104 @@ def compact(req: CompactRequest):
     }
 
 
+@app.post("/api/compaction_preview")
+def compaction_preview(req: CompactRequest):
+    """Preview *which* messages would be summarised first, in eviction order.
+
+    Where `/api/compact` answers "how much would a refresh reclaim", this answers
+    "what would it touch, and in what order" — so the user can decide whether to
+    act before a run hits the limit. Using the same keep rule as the simulator
+    (every system message + the last ``keep_last_n`` are kept verbatim), the
+    remaining middle messages are the eviction candidates, ordered oldest-first
+    (the order a real compactor summarises them in).
+
+    For each candidate we walk the prefix and report the cumulative tokens that
+    summarising up to and including it would reclaim — a summarised block keeps
+    ``summary_ratio`` of its tokens — plus the projected window usage afterwards.
+    The smallest prefix that brings usage back under the threshold is flagged
+    (``in_recommended_set``), so the panel can highlight "summarise these N to get
+    back under" rather than forcing an all-or-nothing collapse.
+    """
+    if not _messages:
+        raise HTTPException(400, "No state loaded")
+
+    window = _state.get("context_window_tokens", 128_000)
+    used = sum(m["tokens"] for m in _messages)
+    threshold_tokens = round(window * req.threshold_pct / 100)
+    triggered = used > threshold_tokens
+    # Tokens we'd need to reclaim to get back under the threshold (0 if already
+    # under). This is the target the recommended set tries to meet.
+    over_tokens = max(used - threshold_tokens, 0)
+
+    n = len(_messages)
+    keep_last_n = max(0, min(req.keep_last_n, n))
+    tail_start = n - keep_last_n
+    # Candidates: everything that isn't a kept system message or in the tail,
+    # in original (oldest-first) order — that's the order they'd be evicted.
+    candidates = [
+        m for i, m in enumerate(_messages)
+        if not (m["category"] == "system" or i >= tail_start)
+    ]
+
+    ratio = req.summary_ratio
+    plan = []
+    cumulative_collapsed = 0
+    recommended_count = None  # smallest prefix that gets us back under threshold
+    for m in candidates:
+        cumulative_collapsed += m["tokens"]
+        # Summarising the oldest k candidates into one block keeps ratio of their
+        # tokens, so the reclaim is the collapsed total minus that summary.
+        summary_so_far = round(cumulative_collapsed * ratio)
+        cumulative_reclaimed = cumulative_collapsed - summary_so_far
+        used_after = used - cumulative_reclaimed
+        brings_under = used_after <= threshold_tokens
+        if brings_under and recommended_count is None:
+            recommended_count = len(plan) + 1
+        plan.append({
+            "index": m["index"],
+            "role": m["role"],
+            "category": m["category"],
+            "tool_name": m.get("tool_name"),
+            "tokens": m["tokens"],
+            "preview": m["preview"],
+            "fate": "summarize",
+            "cumulative_reclaimed": cumulative_reclaimed,
+            "used_after": used_after,
+            "pct_used_after": round(100 * used_after / window, 2) if window else 0,
+            "brings_under_threshold": brings_under,
+        })
+
+    # Flag the recommended prefix (oldest N candidates) on each entry so the UI
+    # can highlight the minimal set without recomputing it. Only meaningful when
+    # the threshold is crossed — under it, nothing needs to go.
+    rec_prefix = recommended_count if triggered else 0
+    for i, entry in enumerate(plan):
+        entry["in_recommended_set"] = (
+            rec_prefix is not None and i < rec_prefix
+        )
+
+    reclaimable_tokens = plan[-1]["cumulative_reclaimed"] if plan else 0
+    return {
+        "triggered": triggered,
+        "threshold_pct": req.threshold_pct,
+        "threshold_tokens": threshold_tokens,
+        "keep_last_n": keep_last_n,
+        "summary_ratio": ratio,
+        "context_window_tokens": window,
+        "used_tokens": used,
+        "pct_used": round(100 * used / window, 2) if window else 0,
+        "over_tokens": over_tokens,
+        "candidate_count": len(candidates),
+        # Max tokens recoverable by summarising every candidate (the worst case).
+        "reclaimable_tokens": reclaimable_tokens,
+        # How many of the oldest candidates to summarise to get back under the
+        # threshold; null when even summarising them all isn't enough (or there
+        # are no candidates), 0 when already under.
+        "recommended_drop_count": 0 if not triggered else recommended_count,
+        "plan": plan,
+    }
+
+
 def _sse(payload: dict) -> str:
     """Frame one JSON object as a Server-Sent Events `data:` message."""
     return f"data: {json.dumps(payload)}\n\n"
