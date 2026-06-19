@@ -6,6 +6,7 @@ token-level breakdown of the context window.
 
 import asyncio
 import functools
+import hashlib
 import json
 import time
 from dataclasses import dataclass
@@ -147,6 +148,20 @@ _tok: "Tokenizer" = _fallback_tokenizer("")
 # watcher never mutates the loaded-state used by the drill-down endpoints.
 _watch_sessions: dict[str, dict] = {}
 
+# LRU-style cache for token counts. Keyed by "{tokenizer_name}:{md5(text)}".
+# Avoids re-encoding unchanged messages on repeated loads or minor file edits.
+_TOKEN_COUNT_CACHE: dict[str, int] = {}
+_TOKEN_CACHE_MAX = 2048
+
+# Sibling project directories that may contain loadable state.json files.
+# Paths are relative to the fable5 project root, two levels above this file.
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_SIBLING_SCAN: list[tuple[Path, str]] = [
+    (_PROJECT_ROOT / "stock-agents", "state_*.json"),
+    (_PROJECT_ROOT / "sim_digrading", "state.json"),
+    (_PROJECT_ROOT / "sim_digrading" / "runs", "*.json"),
+]
+
 
 class LoadRequest(BaseModel):
     path: str
@@ -211,8 +226,27 @@ def tokenize(text: str, tok: "Tokenizer | None" = None) -> list[dict]:
 
 
 def count_tokens(text: str, tok: "Tokenizer | None" = None) -> int:
-    """Count tokens with the model-resolved tokenizer (defaults to ``_tok``)."""
-    return len((tok or _tok).encode(text))
+    """Count tokens with the model-resolved tokenizer, cached by content hash.
+
+    The cache is keyed by (tokenizer_name, md5_of_text) so the same text is
+    never re-encoded twice across loads that use the same model, while a model
+    change naturally uses a different key. The cache is capped at _TOKEN_CACHE_MAX
+    entries; when full the oldest quarter is evicted (simple FIFO).
+    """
+    t = tok or _tok
+    h = hashlib.md5(text.encode(), usedforsecurity=False).hexdigest()
+    key = f"{t.name}:{h}"
+    cached = _TOKEN_COUNT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    n = len(t.encode(text))
+    if len(_TOKEN_COUNT_CACHE) >= _TOKEN_CACHE_MAX:
+        # Evict the oldest quarter of entries when the cache is full.
+        evict = list(_TOKEN_COUNT_CACHE)[: _TOKEN_CACHE_MAX // 4]
+        for k in evict:
+            del _TOKEN_COUNT_CACHE[k]
+    _TOKEN_COUNT_CACHE[key] = n
+    return n
 
 
 def categorize(msg: dict) -> str:
@@ -528,3 +562,99 @@ def get_message(index: int):
         raise HTTPException(404, f"No message at index {index}")
     msg = _messages[index]
     return {**msg, "token_list": tokenize(msg["text"])}
+
+
+# ---------------------------------------------------------------------------
+# Diff two state.json files side by side
+# ---------------------------------------------------------------------------
+
+class DiffRequest(BaseModel):
+    path_a: str | None = None
+    path_b: str | None = None
+    content_a: str | None = None
+    content_b: str | None = None
+    label_a: str = "A"
+    label_b: str = "B"
+
+
+@app.post("/api/diff")
+def diff_states(req: DiffRequest):
+    """Compare two state.json files and return a side-by-side summary.
+
+    Each side can be supplied either as a server-visible file path or as raw
+    JSON text (uploaded from the browser). Returns per-category token totals
+    for both runs, a per-category delta (B − A), and the full message list for
+    each so the UI can render two stacked context bars.
+    """
+    def load_raw(path: str | None, content: str | None) -> dict:
+        if content:
+            try:
+                return json.loads(content)
+            except json.JSONDecodeError as e:
+                raise HTTPException(400, f"Invalid JSON: {e}")
+        if path:
+            p = Path(path).expanduser()
+            if not p.is_file():
+                raise HTTPException(404, f"File not found: {p}")
+            try:
+                return json.loads(p.read_text())
+            except json.JSONDecodeError as e:
+                raise HTTPException(400, f"Invalid JSON in {p.name}: {e}")
+        raise HTTPException(400, "Provide path_a/path_b or content_a/content_b")
+
+    raw_a = load_raw(req.path_a, req.content_a)
+    raw_b = load_raw(req.path_b, req.content_b)
+    summary_a, _, _ = _build_summary(raw_a)
+    summary_b, _, _ = _build_summary(raw_b)
+
+    all_cats = sorted(
+        set(summary_a["totals_by_category"]) | set(summary_b["totals_by_category"])
+    )
+    delta = {
+        cat: summary_b["totals_by_category"].get(cat, 0)
+             - summary_a["totals_by_category"].get(cat, 0)
+        for cat in all_cats
+    }
+    return {
+        "a": {**summary_a, "label": req.label_a},
+        "b": {**summary_b, "label": req.label_b},
+        "delta_by_category": delta,
+        "used_delta": summary_b["used_tokens"] - summary_a["used_tokens"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Sibling run discovery — list loadable state files from partner projects
+# ---------------------------------------------------------------------------
+
+@app.get("/api/sibling_runs")
+def list_sibling_runs():
+    """Scan sibling project directories for loadable state.json files.
+
+    Returns only files that parse as valid JSON objects with a ``messages``
+    key (i.e. already in Context Visualizer format). Caps at 20 files per
+    directory to keep the response fast.
+    """
+    files = []
+    for dir_path, pattern in _SIBLING_SCAN:
+        if not dir_path.is_dir():
+            continue
+        candidates = sorted(dir_path.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
+        for f in candidates[:20]:
+            if f.name.startswith("."):
+                continue
+            try:
+                raw = json.loads(f.read_text())
+            except Exception:
+                continue
+            if not isinstance(raw, dict) or "messages" not in raw:
+                continue
+            files.append({
+                "path": str(f),
+                "name": f.name,
+                "dir": f.parent.name,
+                "model": raw.get("model", "unknown"),
+                "message_count": len(raw["messages"]),
+                "timestamp": raw.get("timestamp"),
+            })
+    return {"files": files}

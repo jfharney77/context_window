@@ -1,11 +1,102 @@
+import { useState, useMemo } from 'react'
 import { CATEGORY_META, fmt } from '../shared'
 
-// Vertical list of every message: swatch, role/tool, token count, preview.
+// Vertical list of every message with search + filter controls at the top.
 export default function MessageTimeline({ messages, selected, onSelect }) {
+  const [query, setQuery] = useState('')
+  const [roleFilter, setRoleFilter] = useState('all')
+  const [minTok, setMinTok] = useState('')
+  const [maxTok, setMaxTok] = useState('')
+
+  const allRoles = useMemo(() => {
+    const roles = new Set(messages.map((m) => m.role).filter(Boolean))
+    return ['all', ...Array.from(roles).sort()]
+  }, [messages])
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const lo = minTok !== '' ? parseInt(minTok, 10) : -Infinity
+    const hi = maxTok !== '' ? parseInt(maxTok, 10) : Infinity
+    return messages.filter((m) => {
+      if (roleFilter !== 'all' && m.role !== roleFilter) return false
+      if (m.tokens < lo || m.tokens > hi) return false
+      if (q) {
+        const haystack = [m.preview, m.role, m.tool_name, ...(m.tool_calls?.map((t) => t.name) ?? [])]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+        if (!haystack.includes(q)) return false
+      }
+      return true
+    })
+  }, [messages, query, roleFilter, minTok, maxTok])
+
+  const active = query || roleFilter !== 'all' || minTok || maxTok
+
+  function clearFilters() {
+    setQuery('')
+    setRoleFilter('all')
+    setMinTok('')
+    setMaxTok('')
+  }
+
   return (
     <section className="timeline">
-      <h2>Messages</h2>
-      {messages.map((m) => (
+      <h2>
+        Messages{' '}
+        <span className="filter-count">
+          {filtered.length !== messages.length
+            ? `${filtered.length} / ${messages.length}`
+            : messages.length}
+        </span>
+      </h2>
+
+      <div className="timeline-filters">
+        <input
+          className="filter-input"
+          placeholder="Search content, role, tool…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <select
+          className="filter-select"
+          value={roleFilter}
+          onChange={(e) => setRoleFilter(e.target.value)}
+        >
+          {allRoles.map((r) => (
+            <option key={r} value={r}>
+              {r === 'all' ? 'All roles' : r}
+            </option>
+          ))}
+        </select>
+        <input
+          className="filter-input filter-num"
+          type="number"
+          min="0"
+          placeholder="Min tok"
+          value={minTok}
+          onChange={(e) => setMinTok(e.target.value)}
+        />
+        <input
+          className="filter-input filter-num"
+          type="number"
+          min="0"
+          placeholder="Max tok"
+          value={maxTok}
+          onChange={(e) => setMaxTok(e.target.value)}
+        />
+        {active && (
+          <button type="button" className="ghost" onClick={clearFilters}>
+            Clear
+          </button>
+        )}
+      </div>
+
+      {filtered.length === 0 && (
+        <div className="no-results">No messages match the current filters.</div>
+      )}
+
+      {filtered.map((m) => (
         <div
           key={m.index}
           className={`row ${selected?.index === m.index ? 'active' : ''}`}

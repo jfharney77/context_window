@@ -5,6 +5,7 @@ import MessageTimeline from './components/MessageTimeline'
 import MessageDetail from './components/MessageDetail'
 import CompactionPanel from './components/CompactionPanel'
 import LiveMonitor from './components/LiveMonitor'
+import DiffView from './components/DiffView'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
@@ -31,7 +32,9 @@ export default function App() {
   const [thresholdPct, setThresholdPct] = useState(80)
   const [compaction, setCompaction] = useState(null)
   const [recents, setRecents] = useState(loadRecents)
-  const [tab, setTab] = useState('analyzer') // 'analyzer' | 'live'
+  const [tab, setTab] = useState('analyzer') // 'analyzer' | 'live' | 'diff'
+  const [siblingRuns, setSiblingRuns] = useState(null) // null = not loaded yet
+  const [siblingLoading, setSiblingLoading] = useState(false)
   const inputRef = useRef(null)
   const fileRef = useRef(null)
 
@@ -128,6 +131,19 @@ export default function App() {
     }
   }
 
+  async function loadSiblingRuns() {
+    setSiblingLoading(true)
+    try {
+      const res = await fetch('/api/sibling_runs')
+      const data = await res.json()
+      setSiblingRuns(data.files ?? [])
+    } catch {
+      setSiblingRuns([])
+    } finally {
+      setSiblingLoading(false)
+    }
+  }
+
   async function runCompaction(keep, threshold) {
     try {
       const res = await fetch('/api/compact', {
@@ -181,9 +197,18 @@ export default function App() {
         >
           Live Monitor
         </button>
+        <button
+          type="button"
+          className={`tab ${tab === 'diff' ? 'active' : ''}`}
+          onClick={() => setTab('diff')}
+        >
+          Diff
+        </button>
       </nav>
 
       {tab === 'live' && <LiveMonitor onFreeze={freezeFromLive} />}
+
+      {tab === 'diff' && <DiffView />}
 
       {tab === 'analyzer' && (
       <>
@@ -259,6 +284,37 @@ export default function App() {
         Tip: press <kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}</kbd>+<kbd>L</kbd>{' '}
         to jump to the path field, or <strong>Upload file…</strong> to pick a state.json from disk.
       </p>
+
+      <div className="sibling-runs">
+        <button
+          type="button"
+          className="ghost sibling-scan-btn"
+          onClick={loadSiblingRuns}
+          disabled={siblingLoading}
+        >
+          {siblingLoading ? 'Scanning…' : '🔍 Browse sibling runs'}
+        </button>
+        {siblingRuns !== null && siblingRuns.length === 0 && (
+          <span className="sibling-empty">No loadable state files found in sibling projects.</span>
+        )}
+        {siblingRuns !== null && siblingRuns.length > 0 && (
+          <select
+            className="recents sibling-select"
+            value=""
+            onChange={(e) => {
+              const p = e.target.value
+              if (p) { setPath(p); load(p) }
+            }}
+          >
+            <option value="">— pick a run to load —</option>
+            {siblingRuns.map((f) => (
+              <option key={f.path} value={f.path}>
+                [{f.dir}] {f.name} · {f.model} · {f.message_count} msgs
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
 
       {error && <div className="error">{error}</div>}
 
