@@ -120,6 +120,13 @@ button.ghost {
   color: #d29922;
 }
 
+.meta .export-btn {
+  margin-left: auto;
+  align-self: center;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
 .approx-tag {
   margin-left: 6px;
   padding: 1px 6px;

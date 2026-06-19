@@ -10,6 +10,7 @@ import hashlib
 import json
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -782,6 +783,139 @@ def compare_models(req: CompareModelsRequest):
         "categories": categories,
         "models": results,
     }
+
+
+# ---------------------------------------------------------------------------
+# Markdown export — turn the loaded context window into a compact transcript
+# ---------------------------------------------------------------------------
+
+# Human-readable category labels, mirroring CATEGORY_META in the frontend's
+# shared.js so the exported transcript reads the same as the on-screen legend.
+_MD_CATEGORY_LABELS = {
+    "system": "System prompt",
+    "human": "Human",
+    "ai": "AI response",
+    "tool_call": "AI tool call",
+    "tool_result": "Tool result",
+    "summary": "Summary block",
+    "other": "Other",
+}
+
+
+def _md_fence(text: str) -> str:
+    """A backtick fence guaranteed longer than any run of backticks in ``text``.
+
+    Keeps a message that itself contains code fences from prematurely closing the
+    block it's quoted in.
+    """
+    longest = run = 0
+    for ch in text:
+        if ch == "`":
+            run += 1
+            longest = max(longest, run)
+        else:
+            run = 0
+    return "`" * max(3, longest + 1)
+
+
+def _truncate(text: str, max_chars: int | None) -> tuple[str, bool]:
+    """Trim ``text`` to ``max_chars`` (None = no limit), flagging if it was cut."""
+    if max_chars is None or len(text) <= max_chars:
+        return text, False
+    return text[:max_chars].rstrip() + " …", True
+
+
+def _slug(text: str) -> str:
+    """Filesystem-safe slug for the download filename."""
+    keep = [c if c.isalnum() else "-" for c in (text or "").lower()]
+    return "".join(keep).strip("-") or "model"
+
+
+def _render_markdown(full_messages: list[dict], summary: dict,
+                     max_chars: int | None = 1200) -> str:
+    """Render a loaded context window as a compact markdown transcript.
+
+    Leads with a stats block (model, tokenizer, window usage) and a per-category
+    token table, then one section per message carrying its full text (fenced) and
+    token count. ``max_chars`` truncates long messages so the transcript stays
+    skimmable; pass ``None`` for the verbatim history.
+    """
+    used = summary["used_tokens"]
+    window = summary["context_window_tokens"]
+    lines: list[str] = ["# Context Window Transcript", ""]
+
+    approx = "  _(approximate)_" if summary["tokenizer_approximate"] else ""
+    lines.append(f"- **Model:** {summary['model']}")
+    lines.append(f"- **Tokenizer:** {summary['tokenizer']}{approx}")
+    lines.append(f"- **Context window:** {window:,} tokens")
+    lines.append(f"- **Used:** {used:,} tokens ({summary['pct_used']}%)")
+    lines.append(f"- **Free:** {summary['free_tokens']:,} tokens")
+    lines.append(f"- **Messages:** {len(full_messages)}")
+    if summary.get("timestamp"):
+        lines.append(f"- **Source timestamp:** {summary['timestamp']}")
+    if summary.get("tools"):
+        lines.append(f"- **Tools:** {', '.join(summary['tools'])}")
+    lines.append(f"- **Exported:** {datetime.now(timezone.utc).isoformat(timespec='seconds')}")
+    lines.append("")
+
+    totals = summary["totals_by_category"]
+    if totals:
+        lines += ["## Token usage by category", "",
+                  "| Category | Tokens | % of used |", "| --- | ---: | ---: |"]
+        for cat, n in sorted(totals.items(), key=lambda kv: kv[1], reverse=True):
+            label = _MD_CATEGORY_LABELS.get(cat, cat)
+            pct = round(100 * n / used, 1) if used else 0
+            lines.append(f"| {label} | {n:,} | {pct}% |")
+        lines.append("")
+
+    lines += ["## Transcript", ""]
+    truncated_any = False
+    for m in full_messages:
+        label = _MD_CATEGORY_LABELS.get(m["category"], m["category"])
+        header = f"### {m['index'] + 1} · {label} · {m['tokens']:,} tokens"
+        if m.get("tool_name"):
+            header += f" · `{m['tool_name']}`"
+        lines += [header, ""]
+        text = (m["text"] or "").strip()
+        if not text:
+            lines += ["_(empty)_", ""]
+            continue
+        body, was_trunc = _truncate(text, max_chars)
+        truncated_any = truncated_any or was_trunc
+        fence = _md_fence(body)
+        lines += [fence, body, fence, ""]
+
+    if truncated_any:
+        lines += [f"_Long messages truncated to {max_chars:,} characters for "
+                  f"compactness._", ""]
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+class ExportMarkdownRequest(BaseModel):
+    """Options for the markdown export of the currently-loaded state.
+
+    ``max_chars_per_message`` truncates each message's text to keep the
+    transcript compact; ``0`` or ``null`` exports the full text verbatim.
+    """
+    max_chars_per_message: int | None = 1200
+
+
+@app.post("/api/export_markdown")
+def export_markdown(req: ExportMarkdownRequest):
+    """Export the loaded context window as a compact markdown transcript.
+
+    Operates on whatever's currently loaded (via ``/api/load`` or the file
+    upload). Returns the rendered markdown plus a suggested download filename.
+    """
+    if not _messages:
+        raise HTTPException(400, "No state loaded")
+    summary, full_messages, _ = _build_summary(_state)
+    max_chars = req.max_chars_per_message or None  # 0 -> full text
+    md = _render_markdown(full_messages, summary, max_chars=max_chars)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    filename = f"context-{_slug(summary['model'])}-{stamp}.md"
+    return {"markdown": md, "filename": filename}
 
 
 # ---------------------------------------------------------------------------

@@ -145,6 +145,31 @@ export default function App() {
     }
   }
 
+  // One-click export: ask the backend to render the loaded context window as a
+  // markdown transcript, then trigger a browser download of the returned text.
+  async function exportMarkdown() {
+    try {
+      const res = await fetch('/api/export_markdown', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || res.statusText)
+      const blob = new Blob([data.markdown], { type: 'text/markdown' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = data.filename || 'context-window.md'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      setError(e.message)
+    }
+  }
+
   async function runCompaction(keep, threshold) {
     try {
       const res = await fetch('/api/compact', {
@@ -355,6 +380,14 @@ export default function App() {
                     <span className="k">Tools</span> {state.tools.join(', ')}
                   </div>
                 )}
+                <button
+                  type="button"
+                  className="ghost export-btn"
+                  onClick={exportMarkdown}
+                  title="Download this context window as a markdown transcript"
+                >
+                  ⬇ Export Markdown
+                </button>
               </section>
 
               <ContextBar state={state} selected={selected} onSelect={select} />

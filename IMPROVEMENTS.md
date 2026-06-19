@@ -417,3 +417,78 @@ curl -s localhost:8000/api/compare_models \
   labels them `approx`, consistent with the Analyzer.
 - The comparison is over the conversation messages only; it doesn't model
   per-model system-prompt or tool-schema overhead beyond what's in the file.
+
+---
+
+# [Integration] Markdown export
+
+One-click export that turns the currently-loaded context window into a compact
+markdown transcript with token stats — handy for pasting an agent's context into
+a PR, an issue, or a doc without screenshots.
+
+## What it does
+
+In the **Analyzer**, once a `state.json` is loaded, the meta strip gains a
+**⬇ Export Markdown** button. Clicking it downloads a `.md` file named
+`context-<model>-<UTC timestamp>.md` containing:
+
+- A **stats block** — model, tokenizer (with an `approximate` note when the
+  count isn't exact), context-window size, used/free tokens + percent, message
+  count, source timestamp, and tools.
+- A **token-usage-by-category table** (System prompt / Human / AI response / AI
+  tool call / Tool result / …), sorted heaviest-first, with each category's
+  share of the used tokens. Labels mirror the on-screen legend (`shared.js`).
+- A **transcript** — one section per message: `### <n> · <category> · <tokens>
+  tokens` (plus the tool name for tool results), then the message text fenced in
+  a code block. The same `message_text` used for token counting is exported, so
+  serialized tool calls show up too.
+
+## Backend
+
+`POST /api/export_markdown` operates on whatever's currently loaded (via
+`/api/load` or the file upload), returning `{markdown, filename}`. It reuses
+`_build_summary(_state)` so the stats match the Analyzer exactly — no second
+source of truth. Options:
+
+- `max_chars_per_message` (default `1200`) truncates long messages so the
+  transcript stays skimmable, appending a note when anything was cut. Pass `0`
+  (or `null`) to export the full text verbatim.
+
+Robustness: the code-fence length is computed per message
+(`_md_fence`) to be longer than any run of backticks inside the content, so a
+message that itself contains a ```` ``` ```` block can't break out of its quote.
+Empty messages render as `_(empty)_`.
+
+```bash
+curl -s localhost:8000/api/export_markdown \
+  -H 'Content-Type: application/json' -d '{}' | jq -r .markdown
+```
+
+(Load a state first, e.g. `POST /api/load` with the sample path.)
+
+## Frontend
+
+`exportMarkdown()` in `App.jsx` POSTs to the endpoint, wraps the returned text
+in a `Blob`, and triggers a download via a transient `<a download>` — no new
+dependency. Errors surface through the existing `.error` banner.
+
+## Tests
+
+Added to `backend/test_main.py`: empty-state 400, stats+table+transcript
+rendering, truncation at a small `max_chars`, full-text export when `0`, and the
+backtick-fence-survival case.
+
+```bash
+cd backend && .venv/bin/python -m pytest -q
+```
+
+> Note: in the session that wrote this feature the sandbox blocked Python
+> execution, so the new tests were authored against the existing contract but
+> not auto-run here. Run the command above to confirm green before relying on it.
+
+## What remains / known limits
+
+- Export is Analyzer-only (the loaded singleton state); the Diff and Models tabs
+  don't have their own export yet.
+- Truncation is by character count, not tokens — a 1,200-char cap is a rough
+  proxy for "compact," not a token budget.

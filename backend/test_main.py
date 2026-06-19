@@ -211,3 +211,76 @@ def test_compare_models_validates_messages(client, tmp_path):
     r = _compare(client, tmp_path, {"messages": [{"role": "ai", "content": 123}]})
     assert r.status_code == 400
     assert "message[0]" in r.json()["detail"]
+
+
+# --- markdown export -------------------------------------------------------
+
+def test_export_markdown_requires_loaded_state(client):
+    # A fresh app with nothing loaded should 400 rather than render an empty file.
+    main._messages.clear()
+    r = client.post("/api/export_markdown", json={})
+    assert r.status_code == 400
+
+
+def test_export_markdown_renders_stats_and_transcript(client, tmp_path):
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "context_window_tokens": 1000,
+        "tools": ["search"],
+        "messages": [
+            {"role": "system", "content": "You are a helpful agent."},
+            {"role": "human", "content": "What is the capital of France?"},
+            {"role": "ai", "content": "Paris."},
+        ],
+    })
+    r = client.post("/api/export_markdown", json={})
+    assert r.status_code == 200
+    body = r.json()
+    md = body["markdown"]
+    assert body["filename"].startswith("context-gpt-4o-")
+    assert body["filename"].endswith(".md")
+    # Stats block + category table + transcript headings are present.
+    assert md.startswith("# Context Window Transcript")
+    assert "- **Model:** gpt-4o" in md
+    assert "- **Context window:** 1,000 tokens" in md
+    assert "## Token usage by category" in md
+    assert "| System prompt |" in md
+    assert "## Transcript" in md
+    assert "Paris." in md
+    assert "You are a helpful agent." in md
+
+
+def test_export_markdown_truncates_long_messages(client, tmp_path):
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [{"role": "human", "content": "x" * 5000}],
+    })
+    r = client.post("/api/export_markdown", json={"max_chars_per_message": 100})
+    md = r.json()["markdown"]
+    assert "truncated to 100 characters" in md
+    assert "x" * 5000 not in md
+
+
+def test_export_markdown_full_text_when_zero(client, tmp_path):
+    long_text = "y" * 3000
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [{"role": "human", "content": long_text}],
+    })
+    r = client.post("/api/export_markdown", json={"max_chars_per_message": 0})
+    md = r.json()["markdown"]
+    assert long_text in md
+    assert "truncated" not in md
+
+
+def test_export_markdown_fence_survives_backticks_in_content(client, tmp_path):
+    # A message that itself contains a ``` fence must not break out of its block.
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [{"role": "ai", "content": "here is code:\n```py\nprint(1)\n```"}],
+    })
+    r = client.post("/api/export_markdown", json={})
+    md = r.json()["markdown"]
+    # The outer fence is longer than the inner ``` so the content is preserved.
+    assert "````" in md
+    assert "print(1)" in md
