@@ -10,7 +10,7 @@ export default function ContextBar({ state, selected, onSelect }) {
       <h2>Context window layout</h2>
       <p className="hint">
         Each block is one message, in the order it sits in the context. Width = token share.
-        Click a block to drill down.
+        Click a block to drill down, or use <kbd>←</kbd>/<kbd>→</kbd> to step between blocks.
       </p>
       {state.tokenizer_approximate && (
         <div className="approx-badge" title={state.tokenizer}>

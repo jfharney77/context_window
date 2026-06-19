@@ -492,3 +492,33 @@ cd backend && .venv/bin/python -m pytest -q
   don't have their own export yet.
 - Truncation is by character count, not tokens — a 1,200-char cap is a rough
   proxy for "compact," not a token budget.
+
+## [UX] Keyboard navigation between message blocks
+
+Added left/right arrow-key stepping through the context-bar segments, moving the
+drill-down selection without clicking.
+
+**What changed**
+- `frontend/src/App.jsx`: a new `useEffect` keydown handler (alongside the
+  existing Ctrl/Cmd+L one) listens for `ArrowLeft`/`ArrowRight` on the Analyzer
+  tab when a state is loaded. It finds the currently selected message in
+  `state.messages` and moves the selection one block left/right via the existing
+  `select()` path, so the message detail + active-segment highlight update just
+  as they do on click. With no selection yet, `→` starts at the first block and
+  `←` at the last. Selection stops at the ends (no wrap-around).
+- The handler ignores the keys when focus is in an `input`/`select`/`textarea`,
+  or when a modifier (Ctrl/Cmd/Alt) is held, so it never fights typing or the
+  Ctrl/Cmd+L shortcut.
+- `frontend/src/components/ContextBar.jsx`: hint text now mentions
+  `←`/`→` to step between blocks.
+- `frontend/src/styles.css`: `.hint kbd` reuses the existing `.loader-hint kbd`
+  styling so the inline key caps render consistently.
+
+**Notes / what remains**
+- Navigation follows context order (the `state.messages` array order), which is
+  the same order the bar renders, so arrow stepping always matches the visual
+  left-to-right layout.
+- The free-space trailing segment is not selectable (it never was on click), so
+  arrows stop at the last real message.
+- No Up/Down or Home/End bindings yet; the same mechanism could be extended to
+  jump to the first/last block or to mirror the MessageTimeline list.

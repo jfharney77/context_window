@@ -52,6 +52,33 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
+  // Left/Right arrows step the drill-down selection through the context-bar
+  // segments without clicking. Only active on the Analyzer tab with a loaded
+  // state, and ignored while typing in a form field.
+  useEffect(() => {
+    if (tab !== 'analyzer' || !state?.messages?.length) return
+    function onArrow(e) {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const tag = e.target?.tagName
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
+      const msgs = state.messages
+      const cur = selected ? msgs.findIndex((m) => m.index === selected.index) : -1
+      let next
+      if (cur === -1) {
+        // No selection yet: Right starts at the first block, Left at the last.
+        next = e.key === 'ArrowRight' ? 0 : msgs.length - 1
+      } else {
+        next = e.key === 'ArrowRight' ? cur + 1 : cur - 1
+        if (next < 0 || next >= msgs.length) return // stop at the ends
+      }
+      e.preventDefault()
+      select(msgs[next])
+    }
+    window.addEventListener('keydown', onArrow)
+    return () => window.removeEventListener('keydown', onArrow)
+  }, [tab, state, selected])
+
   function rememberRecent(p) {
     setRecents((prev) => {
       const next = [p, ...prev.filter((x) => x !== p)].slice(0, RECENTS_MAX)
