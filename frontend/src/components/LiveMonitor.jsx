@@ -51,21 +51,80 @@ export default function LiveMonitor({ onFreeze }) {
   const [frame, setFrame] = useState(null) // latest "update" payload
   const [rate, setRate] = useState(0) // tokens/sec
   const [autoScroll, setAutoScroll] = useState(true)
+  // Transport for the live feed: WebSocket (bidirectional — supports a manual
+  // "Refresh now" push) or the original Server-Sent Events stream.
+  const [transport, setTransport] = useState('ws') // 'ws' | 'sse'
 
   const samplesRef = useRef([]) // [{ t, used }] for rate estimation
   const timelineRef = useRef(null)
-  const esRef = useRef(null)
+  const connRef = useRef(null) // active EventSource or WebSocket
 
-  // Open/close the EventSource whenever we start/stop watching. Freezing stops
-  // the stream (and pins the last frame); resuming re-opens it.
+  // Consume one decoded frame from either transport — shapes are identical, so
+  // the handling is shared. Returns nothing; updates component state.
+  function applyEvent(msg) {
+    if (msg.type === 'update') {
+      setStatus('streaming')
+      setError(null)
+      setFrame(msg)
+      // Track fill rate from successive used-token totals.
+      const t = msg.emitted_at ?? Date.now() / 1000
+      const s = samplesRef.current
+      s.push({ t, used: msg.used_tokens })
+      while (s.length > 2 && t - s[0].t > RATE_WINDOW_S) s.shift()
+      if (s.length >= 2) {
+        const first = s[0]
+        const dt = t - first.t
+        setRate(dt > 0 ? (msg.used_tokens - first.used) / dt : 0)
+      }
+    } else if (msg.type === 'waiting') {
+      setStatus('waiting')
+    } else if (msg.type === 'error') {
+      setStatus('error')
+      setError(msg.detail)
+    }
+    // heartbeats just keep the connection warm; ignore.
+  }
+
+  // Open/close the live connection whenever we start/stop watching or switch
+  // transport. Freezing stops the stream (and pins the last frame); resuming
+  // re-opens it.
   useEffect(() => {
     if (!running || frozen || !path.trim()) return
     setStatus('connecting')
     setError(null)
-    const url = `/api/watch/stream?path=${encodeURIComponent(path.trim())}&session=${SESSION_ID}`
-    const es = new EventSource(url)
-    esRef.current = es
+    const qs = `path=${encodeURIComponent(path.trim())}&session=${SESSION_ID}`
 
+    if (transport === 'ws') {
+      // ws(s):// mirrors the page's http(s):// scheme; Vite proxies /api with
+      // ws:true so this reaches the backend in dev.
+      const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
+      const ws = new WebSocket(`${proto}://${window.location.host}/api/watch/ws?${qs}`)
+      connRef.current = ws
+      ws.onmessage = (ev) => {
+        let msg
+        try {
+          msg = JSON.parse(ev.data)
+        } catch {
+          return
+        }
+        applyEvent(msg)
+      }
+      ws.onerror = () => {
+        setStatus('error')
+        setError('Connection lost — retrying…')
+      }
+      // A clean server-side close without a frozen pin reads as a dropped feed.
+      ws.onclose = () => {
+        if (connRef.current === ws) connRef.current = null
+      }
+      return () => {
+        ws.close()
+        if (connRef.current === ws) connRef.current = null
+      }
+    }
+
+    const es = new EventSource(`/api/watch/stream?${qs}`)
+    connRef.current = es
     es.onmessage = (ev) => {
       let msg
       try {
@@ -73,27 +132,7 @@ export default function LiveMonitor({ onFreeze }) {
       } catch {
         return
       }
-      if (msg.type === 'update') {
-        setStatus('streaming')
-        setError(null)
-        setFrame(msg)
-        // Track fill rate from successive used-token totals.
-        const t = msg.emitted_at ?? Date.now() / 1000
-        const s = samplesRef.current
-        s.push({ t, used: msg.used_tokens })
-        while (s.length > 2 && t - s[0].t > RATE_WINDOW_S) s.shift()
-        if (s.length >= 2) {
-          const first = s[0]
-          const dt = t - first.t
-          setRate(dt > 0 ? (msg.used_tokens - first.used) / dt : 0)
-        }
-      } else if (msg.type === 'waiting') {
-        setStatus('waiting')
-      } else if (msg.type === 'error') {
-        setStatus('error')
-        setError(msg.detail)
-      }
-      // heartbeats just keep the connection warm; ignore.
+      applyEvent(msg)
     }
     es.onerror = () => {
       // EventSource auto-reconnects; surface the blip but keep the last frame.
@@ -102,9 +141,19 @@ export default function LiveMonitor({ onFreeze }) {
     }
     return () => {
       es.close()
-      esRef.current = null
+      if (connRef.current === es) connRef.current = null
     }
-  }, [running, frozen, path])
+  }, [running, frozen, path, transport])
+
+  // WebSocket-only: ask the server to re-read and push the file right now, even
+  // if its mtime hasn't changed (handy for a file that's written atomically with
+  // the same content, or to confirm the feed is live).
+  function refreshNow() {
+    const ws = connRef.current
+    if (ws instanceof WebSocket && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ cmd: 'refresh' }))
+    }
+  }
 
   // Auto-scroll the timeline to the newest message as frames arrive.
   useEffect(() => {
@@ -161,10 +210,32 @@ export default function LiveMonitor({ onFreeze }) {
         <button type="button" className="ghost" onClick={freeze} disabled={!frame || frozen}>
           Freeze
         </button>
+        {transport === 'ws' && (
+          <button
+            type="button"
+            className="ghost"
+            onClick={refreshNow}
+            disabled={status !== 'streaming' && status !== 'waiting'}
+            title="Ask the server to re-read and push the file now (WebSocket)"
+          >
+            Refresh now
+          </button>
+        )}
+        <label className="live-transport" title="Streaming transport for the live feed">
+          <select
+            value={transport}
+            onChange={(e) => setTransport(e.target.value)}
+            disabled={running && !frozen}
+          >
+            <option value="ws">WebSocket</option>
+            <option value="sse">SSE</option>
+          </select>
+        </label>
       </form>
       <p className="loader-hint">
         Point this at a <code>state.json</code> that <code>cv_export.export_state_incremental()</code>{' '}
-        rewrites during a run. Updates stream over SSE every 500ms.{' '}
+        rewrites during a run. Updates stream over{' '}
+        {transport === 'ws' ? 'a WebSocket' : 'SSE'} every 500ms.{' '}
         <strong>Freeze</strong> pins the current frame and opens it in the Analyzer tab for
         drill-down.
       </p>

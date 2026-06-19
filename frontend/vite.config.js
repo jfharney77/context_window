@@ -6,7 +6,9 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://localhost:8000',
+      // ws:true so the WebSocket live-monitor (/api/watch/ws) is upgraded and
+      // forwarded to the backend, not just plain HTTP/SSE requests.
+      '/api': { target: 'http://localhost:8000', ws: true },
     },
   },
 })

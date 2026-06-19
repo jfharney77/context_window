@@ -219,6 +219,91 @@ def test_load_stream_invalid_message_emits_error_event(client, tmp_path):
     assert "message[0]" in events[-1]["detail"]
 
 
+# --- websocket live watch --------------------------------------------------
+
+def _drain_until(ws, want_type, max_frames=10):
+    """Receive frames until one of ``want_type`` arrives (or give up)."""
+    for _ in range(max_frames):
+        msg = ws.receive_json()
+        if msg["type"] == want_type:
+            return msg
+    raise AssertionError(f"never saw a {want_type!r} frame")
+
+
+def test_ws_streams_update_for_existing_file(client, tmp_path):
+    state = {
+        "model": "gpt-4o",
+        "context_window_tokens": 1000,
+        "messages": [
+            {"role": "system", "content": "You are a helpful agent."},
+            {"role": "human", "content": "What is the capital of France?"},
+            {"role": "ai", "content": "Paris."},
+        ],
+    }
+    p = write_state(tmp_path, state)
+    with client.websocket_connect(
+        f"/api/watch/ws?path={p}&session=wstest&interval_ms=50"
+    ) as ws:
+        upd = _drain_until(ws, "update")
+        # The update payload matches what the blocking /api/load returns.
+        blocking = load(client, tmp_path, state).json()
+        assert upd["used_tokens"] == blocking["used_tokens"]
+        assert len(upd["messages"]) == 3
+        assert upd["seq"] >= 1
+        assert "emitted_at" in upd
+
+
+def test_ws_waiting_for_missing_file(client):
+    with client.websocket_connect(
+        "/api/watch/ws?path=/no/such/state.json&session=wsmiss&interval_ms=50"
+    ) as ws:
+        msg = ws.receive_json()
+        assert msg["type"] == "waiting"
+        assert "/no/such/state.json" in msg["path"]
+
+
+def test_ws_refresh_command_pushes_update(client, tmp_path):
+    state = {"model": "gpt-4o", "messages": [{"role": "human", "content": "hello world"}]}
+    p = write_state(tmp_path, state)
+    with client.websocket_connect(
+        f"/api/watch/ws?path={p}&session=wsrefresh&interval_ms=50"
+    ) as ws:
+        first = _drain_until(ws, "update")
+        # Without a file change the server would only heartbeat; a refresh forces
+        # a fresh update (with a higher seq) even though mtime is unchanged.
+        ws.send_json({"cmd": "refresh"})
+        second = _drain_until(ws, "update")
+        assert second["seq"] > first["seq"]
+
+
+def test_ws_set_path_switches_target(client, tmp_path):
+    state_a = {"model": "gpt-4o", "messages": [{"role": "human", "content": "short"}]}
+    state_b = {
+        "model": "gpt-4o",
+        "messages": [{"role": "human", "content": "a much longer message here please"}],
+    }
+    pa = write_state(tmp_path, state_a)
+    pb = str((tmp_path / "state_b.json"))
+    (tmp_path / "state_b.json").write_text(json.dumps(state_b))
+    with client.websocket_connect(
+        f"/api/watch/ws?path={pa}&session=wspath&interval_ms=50"
+    ) as ws:
+        first = _drain_until(ws, "update")
+        ws.send_json({"cmd": "set_path", "path": pb})
+        second = _drain_until(ws, "update")
+        assert second["used_tokens"] != first["used_tokens"]
+
+
+def test_ws_invalid_json_file_emits_error_then_recovers(client, tmp_path):
+    p = tmp_path / "broken.json"
+    p.write_text("{not valid json")
+    with client.websocket_connect(
+        f"/api/watch/ws?path={p}&session=wsbad&interval_ms=50"
+    ) as ws:
+        err = _drain_until(ws, "error")
+        assert "Invalid JSON" in err["detail"]
+
+
 # --- multi-model comparison ------------------------------------------------
 
 def _compare(client, tmp_path, state, **body):

@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
@@ -854,6 +854,132 @@ async def watch_stream(path: str, session: str = "default", interval_ms: int = 5
             "X-Accel-Buffering": "no",
         },
     )
+
+
+def _watch_event(target: Path, sess: dict, last_mtime, force: bool) -> tuple[dict, object]:
+    """Compute one watch event for ``target``, mirroring the SSE poll logic.
+
+    Returns ``(event, new_last_mtime)``. ``event`` is one of the same
+    ``update``/``waiting``/``error``/``heartbeat`` shapes the SSE stream emits, so
+    a client can share its frame-handling across both transports. ``force`` makes
+    it re-read and emit a fresh ``update`` even when the mtime is unchanged (used
+    by the WebSocket ``refresh`` command); on a normal unchanged poll it returns a
+    ``heartbeat`` instead. Kept pure (no I/O beyond reading ``target``) so it's
+    easy to unit-test and reuse.
+    """
+    if not target.is_file():
+        return {"type": "waiting", "path": str(target)}, last_mtime
+    try:
+        mtime = target.stat().st_mtime
+    except OSError as e:
+        return {"type": "error", "detail": str(e)}, last_mtime
+    if mtime == last_mtime and not force:
+        return {"type": "heartbeat", "t": time.time()}, last_mtime
+    try:
+        raw = json.loads(target.read_text())
+        summary, _full, _tokr = _build_summary(raw)
+    except json.JSONDecodeError as e:
+        # A partial/mid-write read can land here; the next poll recovers.
+        return {"type": "error", "detail": f"Invalid JSON: {e}"}, last_mtime
+    except HTTPException as e:
+        return {"type": "error", "detail": str(e.detail)}, last_mtime
+    sess["seq"] += 1
+    sess["last_mtime"] = mtime
+    return {
+        "type": "update",
+        "seq": sess["seq"],
+        "mtime": mtime,
+        "emitted_at": time.time(),
+        **summary,
+    }, mtime
+
+
+@app.websocket("/api/watch/ws")
+async def watch_ws(websocket: WebSocket):
+    """WebSocket twin of `/api/watch/stream` — live context stats, bidirectional.
+
+    Emits the same JSON frame shapes the SSE watcher does
+    (``update``/``waiting``/``error``/``heartbeat``), polling the watched file's
+    mtime and pushing a fresh ``update`` only when it changes. Being a WebSocket,
+    the client can also *send* control messages back over the same connection
+    (each a JSON object on a text frame):
+
+    - ``{cmd: "refresh"}`` — force an immediate re-read + ``update`` even if the
+      file's mtime hasn't changed.
+    - ``{cmd: "set_interval", interval_ms: N}`` — change the poll cadence live
+      (floored at 50ms) without reconnecting.
+    - ``{cmd: "set_path", path: "/..."}`` — point the watcher at a different file
+      mid-stream (and force an immediate read of it).
+
+    Connection params (query string): ``path``, ``session`` (per-tab ``seq``
+    bookkeeping, shared with the SSE watcher), ``interval_ms`` (default 500).
+    """
+    await websocket.accept()
+    params = websocket.query_params
+    session = params.get("session", "default")
+    try:
+        interval_ms = int(params.get("interval_ms", 500) or 500)
+    except ValueError:
+        interval_ms = 500
+    ctrl = {
+        "path": params.get("path", "").strip(),
+        "interval": max(interval_ms, 50) / 1000,
+        "force": False,
+        "closed": False,
+    }
+    sess = _watch_sessions.setdefault(session, {"seq": 0, "last_mtime": None})
+
+    async def receiver():
+        """Apply client control messages until the socket closes."""
+        try:
+            while True:
+                raw = await websocket.receive_text()
+                try:
+                    cmd = json.loads(raw)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                action = cmd.get("cmd") if isinstance(cmd, dict) else None
+                if action == "refresh":
+                    ctrl["force"] = True
+                elif action == "set_interval":
+                    try:
+                        ctrl["interval"] = max(int(cmd["interval_ms"]), 50) / 1000
+                    except (KeyError, TypeError, ValueError):
+                        pass
+                elif action == "set_path":
+                    ctrl["path"] = str(cmd.get("path", "")).strip()
+                    ctrl["force"] = True
+        except WebSocketDisconnect:
+            ctrl["closed"] = True
+
+    recv_task = asyncio.create_task(receiver())
+    last_mtime = None
+    last_path = None
+    try:
+        while not ctrl["closed"]:
+            path = ctrl["path"]
+            if path != last_path:
+                # A live set_path resets the mtime so the new file reads fresh.
+                last_mtime = None
+                last_path = path
+            if not path:
+                event = {"type": "waiting", "path": ""}
+            else:
+                try:
+                    event, last_mtime = _watch_event(
+                        Path(path).expanduser(), sess, last_mtime, ctrl["force"]
+                    )
+                except Exception as e:  # never let a transient FS error kill the loop
+                    event = {"type": "error", "detail": str(e)}
+                ctrl["force"] = False
+            await websocket.send_json(event)
+            await asyncio.sleep(ctrl["interval"])
+    except (WebSocketDisconnect, RuntimeError):
+        # Client went away mid-send; fall through to cleanup.
+        pass
+    finally:
+        ctrl["closed"] = True
+        recv_task.cancel()
 
 
 @app.get("/api/message/{index}")
