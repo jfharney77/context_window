@@ -2,7 +2,7 @@ import { useState, useMemo } from 'react'
 import { CATEGORY_META, fmt } from '../shared'
 
 // Vertical list of every message with search + filter controls at the top.
-export default function MessageTimeline({ messages, selected, onSelect }) {
+export default function MessageTimeline({ messages, selected, onSelect, annotations = {}, onAnnotate }) {
   const [query, setQuery] = useState('')
   const [roleFilter, setRoleFilter] = useState('all')
   const [minTok, setMinTok] = useState('')
@@ -110,6 +110,19 @@ export default function MessageTimeline({ messages, selected, onSelect }) {
           </span>
           <span className="row-tokens">{fmt(m.tokens)} tok</span>
           <span className="row-preview">{m.preview}</span>
+          {annotations[m.index] && (
+            <span className="row-annotation-badge" title={annotations[m.index]}>📝</span>
+          )}
+          {onAnnotate && (
+            <button
+              type="button"
+              className="row-annotate-btn"
+              title={annotations[m.index] ? 'Edit note' : 'Add note'}
+              onClick={(e) => { e.stopPropagation(); onAnnotate(m.index) }}
+            >
+              {annotations[m.index] ? '✏️' : '＋'}
+            </button>
+          )}
         </div>
       ))}
     </section>

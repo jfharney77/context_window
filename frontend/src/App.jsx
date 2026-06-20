@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import { fmt } from './shared'
 import ContextBar from './components/ContextBar'
 import MessageTimeline from './components/MessageTimeline'
@@ -11,6 +11,56 @@ import ModelCompare from './components/ModelCompare'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
+const ANNOTATIONS_KEY = 'cv_annotations'
+
+// Price per 1 000 input tokens (USD). First substring match wins.
+const PRICE_TABLE = [
+  ['gpt-4.1', 0.002],
+  ['gpt-4o-mini', 0.00015],
+  ['gpt-4o', 0.0025],
+  ['gpt-4-turbo', 0.01],
+  ['gpt-4', 0.03],
+  ['gpt-3.5', 0.0005],
+  ['o1-mini', 0.003],
+  ['o1', 0.015],
+  ['o3-mini', 0.0011],
+  ['o3', 0.01],
+  ['claude-3-5-sonnet', 0.003],
+  ['claude-3-5-haiku', 0.0008],
+  ['claude-3-opus', 0.015],
+  ['claude-3-haiku', 0.00025],
+  ['claude', 0.003],
+  ['gemini-1.5-pro', 0.00125],
+  ['gemini-1.5-flash', 0.000075],
+  ['gemini-2.0-flash', 0.0001],
+  ['gemini', 0.00035],
+  ['llama', 0.0],
+  ['qwen', 0.0],
+  ['mistral', 0.0],
+]
+
+function pricePerKTok(model) {
+  const m = (model || '').toLowerCase()
+  for (const [key, price] of PRICE_TABLE) {
+    if (m.includes(key)) return price
+  }
+  return null
+}
+
+function loadAnnotations() {
+  try {
+    const raw = localStorage.getItem(ANNOTATIONS_KEY)
+    return raw ? JSON.parse(raw) : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveAnnotations(obj) {
+  try {
+    localStorage.setItem(ANNOTATIONS_KEY, JSON.stringify(obj))
+  } catch {}
+}
 
 function loadRecents() {
   try {
@@ -39,6 +89,18 @@ export default function App() {
   const [tab, setTab] = useState('analyzer') // 'analyzer' | 'live' | 'diff' | 'models'
   const [siblingRuns, setSiblingRuns] = useState(null) // null = not loaded yet
   const [siblingLoading, setSiblingLoading] = useState(false)
+  // Token budget alarm
+  const [alarmPct, setAlarmPct] = useState(80)
+  const [alarmFired, setAlarmFired] = useState(false)
+  const alarmFiredRef = useRef(false)
+  // Message cost estimator
+  const [showCost, setShowCost] = useState(true)
+  // Top-5 most expensive messages sidebar
+  const [showTopMessages, setShowTopMessages] = useState(false)
+  // Annotation layer
+  const [annotations, setAnnotations] = useState(loadAnnotations)
+  const [editingAnnotation, setEditingAnnotation] = useState(null) // message index
+  const [annotationDraft, setAnnotationDraft] = useState('')
   const inputRef = useRef(null)
   const fileRef = useRef(null)
 
@@ -335,6 +397,59 @@ export default function App() {
     }
   }
 
+  // Token budget alarm: fire once when usage crosses alarmPct.
+  useEffect(() => {
+    if (!state) { alarmFiredRef.current = false; setAlarmFired(false); return }
+    const crossed = state.pct_used >= alarmPct
+    if (crossed && !alarmFiredRef.current) {
+      alarmFiredRef.current = true
+      setAlarmFired(true)
+      // Browser notification (requires permission).
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        new Notification('Context budget alarm', {
+          body: `${state.model}: context is ${state.pct_used}% full (threshold ${alarmPct}%)`,
+        })
+      } else if (typeof Notification !== 'undefined' && Notification.permission !== 'denied') {
+        Notification.requestPermission().then((p) => {
+          if (p === 'granted') {
+            new Notification('Context budget alarm', {
+              body: `${state.model}: context is ${state.pct_used}% full`,
+            })
+          }
+        })
+      }
+    }
+    if (!crossed) { alarmFiredRef.current = false; setAlarmFired(false) }
+  }, [state?.pct_used, alarmPct])
+
+  // Derived: top-5 most expensive messages.
+  const top5Messages = useMemo(() => {
+    if (!state?.messages) return []
+    return [...state.messages].sort((a, b) => b.tokens - a.tokens).slice(0, 5)
+  }, [state?.messages])
+
+  // Derived: estimated cost for currently loaded model.
+  const estimatedCost = useMemo(() => {
+    if (!state) return null
+    const rate = pricePerKTok(state.model)
+    if (rate === null) return null
+    return (state.used_tokens / 1000) * rate
+  }, [state?.used_tokens, state?.model])
+
+  // Annotation helpers.
+  const saveAnnotation = useCallback((idx, text) => {
+    setAnnotations((prev) => {
+      const next = { ...prev }
+      if (text.trim()) {
+        next[idx] = text.trim()
+      } else {
+        delete next[idx]
+      }
+      saveAnnotations(next)
+      return next
+    })
+  }, [])
+
   const window_ = state?.context_window_tokens ?? 0
 
   return (
@@ -540,7 +655,73 @@ export default function App() {
                 >
                   ⬇ Export Markdown
                 </button>
+                <a
+                  className="ghost export-btn"
+                  href="/api/export_csv"
+                  download
+                  title="Download message stats as CSV"
+                >
+                  ⬇ Export CSV
+                </a>
+                {estimatedCost !== null && showCost && (
+                  <span className="cost-chip" title={`$${pricePerKTok(state.model)}/1k input tokens`}>
+                    ~${estimatedCost < 0.001 ? estimatedCost.toFixed(5) : estimatedCost.toFixed(4)} est. cost
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="ghost export-btn"
+                  onClick={() => setShowTopMessages((v) => !v)}
+                  title="Show/hide the 5 most expensive messages"
+                >
+                  {showTopMessages ? '🏆 Hide top messages' : '🏆 Top messages'}
+                </button>
               </section>
+
+              {showTopMessages && top5Messages.length > 0 && (
+                <section className="top-messages">
+                  <h3 className="top-messages-title">🏆 Top 5 most expensive messages</h3>
+                  {top5Messages.map((m) => (
+                    <div
+                      key={m.index}
+                      className="top-msg-row"
+                      onClick={() => select(m)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <span className="top-msg-num">#{m.index}</span>
+                      <span className="top-msg-role">{m.role}{m.tool_name ? ` · ${m.tool_name}` : ''}</span>
+                      <span className="top-msg-tokens">{m.tokens.toLocaleString()} tok</span>
+                      <span className="top-msg-preview">{m.preview?.slice(0, 80)}</span>
+                    </div>
+                  ))}
+                </section>
+              )}
+
+              {alarmFired && (
+                <div className={`alarm-banner${state.pct_used >= alarmPct ? ' alarm-active' : ''}`}>
+                  ⚠️ Context budget alarm: {state.pct_used}% used (threshold {alarmPct}%)
+                  <button className="ghost alarm-dismiss" onClick={() => setAlarmFired(false)}>Dismiss</button>
+                </div>
+              )}
+
+              <div className="alarm-control">
+                <label className="alarm-label">
+                  🔔 Alarm at
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={alarmPct}
+                    onChange={(e) => {
+                      alarmFiredRef.current = false
+                      setAlarmFired(false)
+                      setAlarmPct(Number(e.target.value))
+                    }}
+                    className="alarm-input"
+                  />
+                  % context fill
+                </label>
+              </div>
 
               <ContextBar state={state} selected={selected} onSelect={select} />
 
@@ -556,7 +737,55 @@ export default function App() {
                 onSimulate={runCompaction}
               />
 
-              <MessageTimeline messages={state.messages} selected={selected} onSelect={select} />
+              <MessageTimeline
+                messages={state.messages}
+                selected={selected}
+                onSelect={select}
+                annotations={annotations}
+                onAnnotate={(idx) => {
+                  setEditingAnnotation(idx)
+                  setAnnotationDraft(annotations[idx] || '')
+                }}
+              />
+
+              {editingAnnotation !== null && (
+                <div className="annotation-modal-overlay" onClick={() => setEditingAnnotation(null)}>
+                  <div className="annotation-modal" onClick={(e) => e.stopPropagation()}>
+                    <h4>📝 Note for message #{editingAnnotation}</h4>
+                    <textarea
+                      className="annotation-textarea"
+                      value={annotationDraft}
+                      onChange={(e) => setAnnotationDraft(e.target.value)}
+                      placeholder="Add a note about this message…"
+                      rows={4}
+                      autoFocus
+                    />
+                    <div className="annotation-actions">
+                      <button
+                        className="primary"
+                        onClick={() => {
+                          saveAnnotation(editingAnnotation, annotationDraft)
+                          setEditingAnnotation(null)
+                        }}
+                      >
+                        Save
+                      </button>
+                      <button className="ghost" onClick={() => setEditingAnnotation(null)}>Cancel</button>
+                      {annotations[editingAnnotation] && (
+                        <button
+                          className="ghost danger"
+                          onClick={() => {
+                            saveAnnotation(editingAnnotation, '')
+                            setEditingAnnotation(null)
+                          }}
+                        >
+                          Delete note
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {selected && (
                 <MessageDetail

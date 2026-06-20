@@ -1292,6 +1292,59 @@ def export_markdown(req: ExportMarkdownRequest):
 
 
 # ---------------------------------------------------------------------------
+# CSV export — per-message stats as a downloadable spreadsheet
+# ---------------------------------------------------------------------------
+
+@app.get("/api/export_csv")
+def export_csv():
+    """Export the loaded context window as a CSV file.
+
+    One row per message with columns: index, role, category, tool_name,
+    tokens, cumulative_tokens, pct_of_used, char_count, preview (first 120
+    chars).  Returns the CSV as a plain-text streaming response with an
+    appropriate Content-Disposition header.
+    """
+    if not _messages:
+        raise HTTPException(400, "No state loaded")
+
+    import csv, io
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "index", "role", "category", "tool_name",
+        "tokens", "cumulative_tokens", "pct_of_used",
+        "char_count", "preview",
+    ])
+    used = sum(m["tokens"] for m in _messages)
+    cumulative = 0
+    for m in _messages:
+        cumulative += m["tokens"]
+        pct = round(100 * m["tokens"] / used, 2) if used else 0
+        writer.writerow([
+            m["index"],
+            m.get("role", ""),
+            m.get("category", ""),
+            m.get("tool_name", "") or "",
+            m["tokens"],
+            cumulative,
+            pct,
+            m.get("char_count", len(m.get("text", ""))),
+            (m.get("preview") or m.get("text", ""))[:120].replace("\n", " "),
+        ])
+
+    csv_text = buf.getvalue()
+    model = (_state.get("model") or "model").lower().replace(" ", "-")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    filename = f"context-{_slug(model)}-{stamp}.csv"
+
+    return StreamingResponse(
+        iter([csv_text]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+# ---------------------------------------------------------------------------
 # Sibling run discovery — list loadable state files from partner projects
 # ---------------------------------------------------------------------------
 
