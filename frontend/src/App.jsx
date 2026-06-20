@@ -13,6 +13,7 @@ import TokenVelocity from './components/TokenVelocity'
 import RoleThemePicker from './components/RoleThemePicker'
 import ReplayControls from './components/ReplayControls'
 import RedactorPanel, { useRedactor } from './components/RedactorPanel'
+import ToolCallGraph from './components/ToolCallGraph'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
@@ -840,6 +841,14 @@ export default function App() {
               <CompactionPreview preview={preview} />
 
               <TrimToFit state={state} />
+
+              <ToolCallGraph
+                messages={displayState.messages}
+                onSelectMsg={(idx) => {
+                  const m = state.messages.find((x) => x.index === idx)
+                  if (m) select(m)
+                }}
+              />
 
               <CompactionPanel
                 state={state}
