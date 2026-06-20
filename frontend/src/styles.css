@@ -1792,6 +1792,37 @@ button.primary:hover {
   border-left: 2px solid #30363d;
 }
 
+/* Tool-call group: assistant call + its tool result(s) under one header. */
+.tool-group-allctl {
+  display: flex;
+  gap: 8px;
+  margin: 4px 0 6px;
+}
+
+.tool-group-allctl .ghost {
+  font-size: 11px;
+  padding: 2px 8px;
+}
+
+.callgroup-header {
+  border-color: #1f6feb;
+}
+
+.callgroup-header:hover {
+  border-color: #388bfd;
+}
+
+.callgroup-intent {
+  flex: 2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  font-style: italic;
+  color: #6e7681;
+}
+
 .system-prompt-header {
   border-color: #6e40c9;
   color: #a371f7;

@@ -59,11 +59,17 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
   const active = query || roleFilter !== 'all' || minTok || maxTok
 
   const [systemCollapsed, setSystemCollapsed] = useState(true)
+  // Per-group collapsed overrides. `undefined` means "use the group's default"
+  // (tool bursts start expanded, tool-call groups start collapsed), so an
+  // explicit true/false here records a deliberate user toggle.
   const [collapsedClusters, setCollapsedClusters] = useState({})
-  const toggleCluster = useCallback((key) => setCollapsedClusters((p) => ({ ...p, [key]: !p[key] })), [])
+  const toggleCluster = useCallback((key, def) =>
+    setCollapsedClusters((p) => ({ ...p, [key]: !(p[key] ?? def) })), [])
 
   const systemMessages = useMemo(() => filtered.filter((m) => m.category === 'system' || m.role === 'system'), [filtered])
   const systemTokens = useMemo(() => systemMessages.reduce((s, m) => s + m.tokens, 0), [systemMessages])
+
+  const isTool = useCallback((m) => m.category === 'tool' || m.role === 'tool', [])
 
   const groups = useMemo(() => {
     const result = []
@@ -71,10 +77,26 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
     while (i < filtered.length) {
       const m = filtered[i]
       const isSys = m.category === 'system' || m.role === 'system'
-      const isToolMsg = !isSys && (m.category === 'tool' || m.role === 'tool')
-      if (isToolMsg) {
+      // Tool-call group: an assistant message that issues tool_calls, bundled
+      // with the tool result message(s) it triggers (the immediately following
+      // tool rows). Collapses a multi-step call→result exchange into one header.
+      if (!isSys && m.tool_calls?.length) {
+        let j = i + 1
+        while (j < filtered.length && isTool(filtered[j])) j++
+        if (j > i + 1) {
+          const slice = filtered.slice(i, j)
+          const totalTok = slice.reduce((s, x) => s + x.tokens, 0)
+          const names = m.tool_calls.map((t) => t.name)
+          result.push({ type: 'callgroup', key: `callgroup-${m.index}`, caller: m, messages: slice, totalTok, names })
+          i = j
+          continue
+        }
+      }
+      // Tool burst: a run of consecutive tool messages with no preceding call
+      // (e.g. fan-out results). Existing behaviour, kept for orphan tool rows.
+      if (!isSys && isTool(m)) {
         let j = i
-        while (j < filtered.length && (filtered[j].category === 'tool' || filtered[j].role === 'tool')) j++
+        while (j < filtered.length && isTool(filtered[j])) j++
         const slice = filtered.slice(i, j)
         if (slice.length >= 2) {
           const totalTok = slice.reduce((s, x) => s + x.tokens, 0)
@@ -88,13 +110,64 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
       i++
     }
     return result
-  }, [filtered])
+  }, [filtered, isTool])
+
+  // Keys of all collapsible tool groups, for the expand/collapse-all control.
+  const toolGroupKeys = useMemo(
+    () => groups.filter((g) => g.type === 'callgroup' || g.type === 'cluster').map((g) => g.key),
+    [groups],
+  )
+  const setAllGroups = useCallback((collapsed) => {
+    setCollapsedClusters((p) => {
+      const next = { ...p }
+      for (const k of toolGroupKeys) next[k] = collapsed
+      return next
+    })
+  }, [toolGroupKeys])
 
   function clearFilters() {
     setQuery('')
     setRoleFilter('all')
     setMinTok('')
     setMaxTok('')
+  }
+
+  // Shared renderer for one message row so plain rows, tool bursts and
+  // tool-call groups stay visually identical.
+  function renderRow(m, { child = false } = {}) {
+    const isReplayCurrent = replayStep !== null && m.index === replayStep
+    return (
+      <div
+        key={m.index}
+        ref={isReplayCurrent ? replayRowRef : null}
+        className={`row ${child ? 'row-tool-child ' : ''}${selected?.index === m.index ? 'active' : ''}${isReplayCurrent ? ' replay-current' : ''}`}
+        style={{ background: heatColor(m.tokens / maxTokens) }}
+        onClick={() => onSelect(m)}
+      >
+        <span className="swatch" style={{ background: (roleTheme?.[m.category]) || CATEGORY_META[m.category]?.color }} />
+        <span className="row-role">
+          #{m.index} {m.role}
+          {m.tool_name ? ` · ${m.tool_name}` : ''}
+          {m.tool_calls?.length ? ` → ${m.tool_calls.map((t) => t.name).join(', ')}` : ''}
+        </span>
+        <span className="row-tokens">{fmt(m.tokens)} tok</span>
+        <DeltaChip tokens={m.delta ?? m.tokens} />
+        <span className="row-preview">{m.preview}</span>
+        {annotations[m.index] && (
+          <span className="row-annotation-badge" title={annotations[m.index]}>📝</span>
+        )}
+        {onAnnotate && (
+          <button
+            type="button"
+            className="row-annotate-btn"
+            title={annotations[m.index] ? 'Edit note' : 'Add note'}
+            onClick={(e) => { e.stopPropagation(); onAnnotate(m.index) }}
+          >
+            {annotations[m.index] ? '✏️' : '＋'}
+          </button>
+        )}
+      </div>
+    )
   }
 
   return (
@@ -160,89 +233,54 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
         </button>
       )}
 
+      {toolGroupKeys.length > 0 && (
+        <div className="tool-group-allctl">
+          <button type="button" className="ghost" onClick={() => setAllGroups(false)}>Expand all tool groups</button>
+          <button type="button" className="ghost" onClick={() => setAllGroups(true)}>Collapse all</button>
+        </div>
+      )}
+
       {groups.map((g) => {
         if (g.isSystem && systemCollapsed) return null
+        if (g.type === 'callgroup') {
+          // Tool-call groups start collapsed so long traces are scannable.
+          const collapsed = collapsedClusters[g.key] ?? true
+          const nameList = [...new Set(g.names)].join(', ')
+          const results = g.messages.length - 1
+          return (
+            <div key={g.key} className="tool-cluster tool-callgroup">
+              <button
+                type="button"
+                className="tool-cluster-header callgroup-header"
+                onClick={() => toggleCluster(g.key, true)}
+              >
+                <span>{collapsed ? '▶' : '▼'}</span>
+                <span className="cluster-label">
+                  🔧 {nameList} — {results} result{results === 1 ? '' : 's'}, {fmt(g.totalTok)} tokens
+                </span>
+                {g.caller.preview && <span className="callgroup-intent">{g.caller.preview}</span>}
+              </button>
+              {!collapsed && g.messages.map((m) => renderRow(m, { child: true }))}
+            </div>
+          )
+        }
         if (g.type === 'cluster') {
-          const collapsed = collapsedClusters[g.key]
+          const collapsed = collapsedClusters[g.key] ?? false
           return (
             <div key={g.key} className="tool-cluster">
               <button
                 type="button"
                 className="tool-cluster-header"
-                onClick={() => toggleCluster(g.key)}
+                onClick={() => toggleCluster(g.key, false)}
               >
                 <span>{collapsed ? '▶' : '▼'}</span>
                 <span className="cluster-label">🔧 Tool burst — {g.messages.length} calls, {fmt(g.totalTok)} tokens</span>
               </button>
-              {!collapsed && g.messages.map((m) => {
-                const isReplayCurrent = replayStep !== null && m.index === replayStep
-                return (
-                  <div
-                    key={m.index}
-                    ref={isReplayCurrent ? replayRowRef : null}
-                    className={`row row-tool-child ${selected?.index === m.index ? 'active' : ''}${isReplayCurrent ? ' replay-current' : ''}`}
-                    style={{ background: heatColor(m.tokens / maxTokens) }}
-                    onClick={() => onSelect(m)}
-                  >
-                    <span className="swatch" style={{ background: (roleTheme?.[m.category]) || CATEGORY_META[m.category]?.color }} />
-                    <span className="row-role">
-                      #{m.index} {m.role}
-                      {m.tool_name ? ` · ${m.tool_name}` : ''}
-                      {m.tool_calls?.length ? ` → ${m.tool_calls.map((t) => t.name).join(', ')}` : ''}
-                    </span>
-                    <span className="row-tokens">{fmt(m.tokens)} tok</span>
-                    <DeltaChip tokens={m.delta ?? m.tokens} />
-                    <span className="row-preview">{m.preview}</span>
-                    {annotations[m.index] && (
-                      <span className="row-annotation-badge" title={annotations[m.index]}>📝</span>
-                    )}
-                    {onAnnotate && (
-                      <button type="button" className="row-annotate-btn"
-                        title={annotations[m.index] ? 'Edit note' : 'Add note'}
-                        onClick={(e) => { e.stopPropagation(); onAnnotate(m.index) }}>
-                        {annotations[m.index] ? '✏️' : '＋'}
-                      </button>
-                    )}
-                  </div>
-                )
-              })}
+              {!collapsed && g.messages.map((m) => renderRow(m, { child: true }))}
             </div>
           )
         }
-        const m = g.message
-        const isReplayCurrent = replayStep !== null && m.index === replayStep
-        return (
-          <div
-            key={m.index}
-            ref={isReplayCurrent ? replayRowRef : null}
-            className={`row ${selected?.index === m.index ? 'active' : ''}${isReplayCurrent ? ' replay-current' : ''}`}
-            style={{ background: heatColor(m.tokens / maxTokens) }}
-            onClick={() => onSelect(m)}
-          >
-            <span className="swatch" style={{ background: (roleTheme?.[m.category]) || CATEGORY_META[m.category]?.color }} />
-            <span className="row-role">
-              #{m.index} {m.role}
-              {m.tool_name ? ` · ${m.tool_name}` : ''}
-              {m.tool_calls?.length ? ` → ${m.tool_calls.map((t) => t.name).join(', ')}` : ''}
-            </span>
-            <span className="row-tokens">{fmt(m.tokens)} tok</span>
-            <DeltaChip tokens={m.delta ?? m.tokens} />
-            <span className="row-preview">{m.preview}</span>
-            {annotations[m.index] && (
-              <span className="row-annotation-badge" title={annotations[m.index]}>📝</span>
-            )}
-            {onAnnotate && (
-              <button
-                type="button"
-                className="row-annotate-btn"
-                title={annotations[m.index] ? 'Edit note' : 'Add note'}
-                onClick={(e) => { e.stopPropagation(); onAnnotate(m.index) }}
-              >
-                {annotations[m.index] ? '✏️' : '＋'}
-              </button>
-            )}
-          </div>
-        )
+        return renderRow(g.message)
       })}
     </section>
   )

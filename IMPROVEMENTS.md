@@ -960,3 +960,59 @@ could not be run here. The change is purely additive (new optional props +
 presentational markup/CSS) and follows the component's established prop and
 class-name conventions; run `cd frontend && npx vite build` once the environment
 permits.
+
+---
+
+# [UX] Collapsible tool-call groups
+
+## Problem
+
+Long agent traces are dominated by tool activity: an assistant message issues a
+`tool_call`, and the next message is the (often very large) tool result. In a
+multi-step pipeline this repeats many times, so the timeline becomes a wall of
+alternating `ai → tool` rows that's tedious to scan. The existing **tool burst**
+grouping only collapsed *consecutive* tool messages — but in real traces (e.g.
+`sample_state.json`) each tool result is preceded by its own assistant call, so
+no bursts ever formed and nothing collapsed.
+
+## What changed
+
+- **`frontend/src/components/MessageTimeline.jsx`**
+  - Added a new **tool-call group** to the timeline grouping pass: an assistant
+    message bearing `tool_calls`, bundled with the tool result message(s) that
+    immediately follow it, under one expandable header. The header summarizes the
+    exchange — `🔧 <tool names> — N results, T tokens` — plus an italic preview of
+    the assistant's intent, so a *collapsed* group is still scannable.
+  - Tool-call groups **start collapsed** (the common case for "scan a long
+    trace"); the pre-existing tool bursts keep their previous default (expanded).
+    The collapsed-state map now distinguishes "user hasn't touched it" (`undefined`
+    → per-group default) from an explicit toggle.
+  - Added an **Expand all tool groups / Collapse all** control above the list that
+    flips every group at once.
+  - Refactored the two near-identical row-rendering blocks into a single
+    `renderRow(m, { child })` helper, now shared by plain rows, tool bursts, and
+    tool-call groups — removing ~80 lines of duplication while keeping rows
+    visually identical (heatmap background, replay highlight, annotation badge/
+    button, selection, theme swatch all preserved).
+
+- **`frontend/src/styles.css`** — `.tool-group-allctl` (the expand/collapse-all
+  buttons), `.callgroup-header` / `.callgroup-intent` (blue-accented header with a
+  truncated italic intent preview), reusing the existing `.tool-cluster` /
+  `.row-tool-child` palette so the new groups match the burst styling.
+
+## Behavior preserved
+
+- System-prompt collapsing, tool bursts, search/role/token filters, replay
+  highlighting + auto-scroll, annotations, and per-row selection all work exactly
+  as before. Filtering still applies first, so groups form over the visible
+  subset. No backend or data-model change — `tool_calls` / `tool_name` were
+  already present on each message summary.
+
+## Verification
+
+`npx vite build` and `node` invocations are gated by this session's sandbox/
+permission mode (same limitation noted in earlier entries), so a production build
+could not be run here. Changes are scoped to one component (whose two duplicate
+render paths were merged into one shared helper) plus additive CSS, following the
+file's established class-name and grouping conventions. Run
+`cd frontend && npx vite build` once the environment permits.
