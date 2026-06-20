@@ -896,3 +896,67 @@ entries), so the new tests and a production build could not be run here. The
 change follows the established endpoint/component/test conventions and is
 isolated to the two files above; run `cd backend && .venv/bin/python -m pytest -q`
 and `cd frontend && npx vite build` once the environment permits.
+
+---
+
+# Conversation replay mode — per-step token-accumulation readout
+
+## Context
+
+The requested capability — *"Step through messages one at a time to animate how
+context accumulated, with a Play/Pause/Step control"* — was **already present and
+working** in the codebase:
+
+- `backend/main.py` — `GET /api/replay/{step}` returns a synthetic snapshot
+  containing only `messages[0..step]`, served entirely from the existing token
+  caches (stepping a 1 000-message file is essentially free).
+- `frontend/src/components/ReplayControls.jsx` — Play/Pause, step ‹/›, a scrub
+  slider, 0.5×–4× speed buttons, and keyboard shortcuts (←/→ step, Space
+  play/pause, Esc exit).
+- `frontend/src/App.jsx` — `enterReplay` / `exitReplay`, a `replayStep`-driven
+  fetch of `/api/replay/{step}`, and `displayState` swapping so `ContextBar`,
+  `TokenVelocity`, `ToolCallGraph`, and `MessageTimeline` all render the
+  truncated snapshot (the current row pulses via `.row.replay-current`).
+
+Rather than rebuild a finished feature, this change closes the one gap that most
+directly serves the stated teaching/demo goal: while stepping you could see
+*which* message was current and the overall % fill, but not **how much each
+message contributed** — the core "watch context accumulate" point.
+
+## What changed
+
+- **`frontend/src/components/ReplayControls.jsx`** — added an optional readout
+  strip below the controls showing, for the current step:
+  - the message **role** badge,
+  - **`+N added this message`** (the newest message's `tokens`, in green), and
+  - **`M tokens accumulated · X% full`** (running total + fill of the context
+    window).
+
+  All new props (`addedTokens`, `usedTokens`, `windowTokens`, `role`) default to
+  `null`; the strip only renders when `usedTokens != null`, so existing callers
+  and tests are unaffected. Numbers use `toLocaleString()` and `aria-live`
+  announces each step for accessibility.
+
+- **`frontend/src/App.jsx`** — passes the new props from the active replay
+  snapshot: `replayState.messages[replayStep].tokens` (delta),
+  `replayState.used_tokens` (running total), `window_`, and the current role.
+  On initial entry `replayState` is the full `/api/load` response (which already
+  carries `used_tokens`), so the readout is correct before the first
+  `/api/replay` fetch resolves and at every step after.
+
+- **`frontend/src/styles.css`** — `.replay-readout` / `.replay-stat` /
+  `.replay-delta` / `.replay-role` styling, matching the existing dark
+  `.replay-controls` palette and tabular-nums for stable number widths.
+
+No backend change was needed — the delta is derived from data the
+`/api/replay/{step}` and `/api/load` responses already return. No existing
+behavior is altered.
+
+## Verification
+
+`npm run build` / `npx vite build` is blocked by the sandbox/permission mode in
+this session (same limitation noted in earlier entries), so a production build
+could not be run here. The change is purely additive (new optional props +
+presentational markup/CSS) and follows the component's established prop and
+class-name conventions; run `cd frontend && npx vite build` once the environment
+permits.

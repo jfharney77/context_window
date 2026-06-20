@@ -11,6 +11,10 @@ export default function ReplayControls({
   onTogglePlay,
   onSpeed,
   onExit,
+  addedTokens = null,
+  usedTokens = null,
+  windowTokens = null,
+  role = null,
 }) {
   const intervalRef = useRef(null)
 
@@ -46,6 +50,12 @@ export default function ReplayControls({
   }, [total])
 
   const pct = total > 1 ? Math.round((step / (total - 1)) * 100) : 100
+
+  const fmt = (n) => (n == null ? '—' : n.toLocaleString())
+  const fillPct =
+    usedTokens != null && windowTokens
+      ? Math.round((usedTokens / windowTokens) * 1000) / 10
+      : null
 
   return (
     <div className="replay-controls">
@@ -116,6 +126,24 @@ export default function ReplayControls({
           ))}
         </div>
       </div>
+
+      {usedTokens != null && (
+        <div className="replay-readout" aria-live="polite">
+          <span className="replay-stat">
+            {role && <em className={`replay-role role-${role}`}>{role}</em>}
+            <span className="replay-delta">
+              +{fmt(addedTokens)}
+            </span>
+            <span className="replay-stat-label">added this message</span>
+          </span>
+          <span className="replay-stat">
+            <strong>{fmt(usedTokens)}</strong>
+            <span className="replay-stat-label">
+              tokens accumulated{fillPct != null ? ` · ${fillPct}% full` : ''}
+            </span>
+          </span>
+        </div>
+      )}
     </div>
   )
 }

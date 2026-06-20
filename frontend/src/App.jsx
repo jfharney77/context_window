@@ -882,6 +882,12 @@ export default function App() {
                   onTogglePlay={setReplayPlaying}
                   onSpeed={setReplaySpeed}
                   onExit={exitReplay}
+                  addedTokens={
+                    replayState?.messages?.[replayStep]?.tokens ?? null
+                  }
+                  usedTokens={replayState?.used_tokens ?? null}
+                  windowTokens={window_}
+                  role={replayState?.messages?.[replayStep]?.role ?? null}
                 />
               )}
 
