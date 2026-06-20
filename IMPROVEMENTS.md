@@ -678,3 +678,48 @@ covers everything.
   simulator or a real compaction in the agent.
 - `summary_ratio` isn't exposed as a slider in this panel; it uses the request
   default (0.2), matching the simulator.
+
+# Improvements: inline drag-and-drop file picker
+
+## Summary
+
+Loading a state.json previously meant either typing an absolute path the backend
+could see, or clicking **Upload file…** to open the OS file dialog. Added a
+drag-and-drop zone on the Analyzer tab so a `state.json` can be dropped straight
+from a file manager — no path typing, no dialog.
+
+### What changed (`frontend/src/App.jsx`, `frontend/src/styles.css`)
+
+- New `.dropzone` element under the loader, between the keyboard-shortcut hint
+  and the sibling-runs row. It shows a "Drag & drop a state.json here / or click
+  to browse" prompt and highlights (green dashed border, label flips to "Release
+  to load") while a file is dragged over it.
+- Drop handling (`onDragEnter`/`onDragLeave`/`onDrop`) reuses the existing
+  `loadFile(file)` path, which reads the file in the browser and POSTs its text
+  to the already-present `/api/load_content` endpoint — so dropped files go
+  through the exact same validate+tokenize pipeline as `/api/load`. **No backend
+  changes were needed.**
+- A `dragDepth` ref balances `dragenter`/`dragleave` events so the highlight
+  doesn't flicker as the cursor crosses the zone's child elements.
+- The zone doubles as a click target (opens the same hidden file input the
+  Upload button uses) and is keyboard-accessible (`role="button"`, `tabIndex=0`,
+  Enter/Space activate it).
+- Non-JSON drops are rejected client-side with a clear error ("… doesn't look
+  like a .json file") rather than being sent to the server.
+
+### Scope / what remains
+
+- This is the full working slice for the requested feature. Drag-and-drop is
+  wired only on the Analyzer tab's loader; the Diff and Models tabs still use
+  their own upload controls (out of scope here).
+- Only the first dropped file is loaded (the analyzer views one state at a time);
+  multi-file drops ignore the rest.
+
+### Verification note
+
+The backend is untouched, so the `backend/` pytest suite is unaffected. The
+frontend build/pytest could not be run in this session because the sandbox
+denied the `npm`/`pytest` invocations; the changes are isolated to the two
+frontend files above and follow the existing component/CSS conventions.
+
+

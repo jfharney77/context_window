@@ -136,6 +136,9 @@ export default function App() {
   const [replayPlaying, setReplayPlaying] = useState(false)
   const [replaySpeed, setReplaySpeed] = useState(1)
   const [replayState, setReplayState] = useState(null)
+  // Drag-and-drop: highlight the drop zone while a file hovers over it.
+  const [dragOver, setDragOver] = useState(false)
+  const dragDepth = useRef(0) // balances enter/leave so child elements don't flicker
   const inputRef = useRef(null)
   const fileRef = useRef(null)
 
@@ -357,6 +360,34 @@ export default function App() {
     } finally {
       setLoading(false)
     }
+  }
+
+  // Drag-and-drop: accept a state.json dropped anywhere on the zone. We track a
+  // depth counter because dragenter/dragleave also fire when the cursor crosses
+  // child elements, which would otherwise make the highlight flicker.
+  function onDragEnter(e) {
+    e.preventDefault()
+    dragDepth.current += 1
+    setDragOver(true)
+  }
+
+  function onDragLeave(e) {
+    e.preventDefault()
+    dragDepth.current = Math.max(0, dragDepth.current - 1)
+    if (dragDepth.current === 0) setDragOver(false)
+  }
+
+  function onDrop(e) {
+    e.preventDefault()
+    dragDepth.current = 0
+    setDragOver(false)
+    const file = e.dataTransfer?.files?.[0]
+    if (!file) return
+    if (!file.name.endsWith('.json') && file.type !== 'application/json') {
+      setError(`"${file.name}" doesn't look like a .json file`)
+      return
+    }
+    loadFile(file)
   }
 
   // Freeze handoff from the Live Monitor: switch to the Analyzer and load the
@@ -645,6 +676,30 @@ export default function App() {
             Tip: press <kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}</kbd>+<kbd>L</kbd>{' '}
             to jump to the path field, or <strong>Upload file…</strong> to pick a state.json from disk.
           </p>
+
+          <div
+            className={`dropzone ${dragOver ? 'dropzone-over' : ''}`}
+            onDragEnter={onDragEnter}
+            onDragOver={(e) => e.preventDefault()}
+            onDragLeave={onDragLeave}
+            onDrop={onDrop}
+            onClick={() => fileRef.current?.click()}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                fileRef.current?.click()
+              }
+            }}
+            title="Drop a state.json here, or click to browse"
+          >
+            <span className="dropzone-icon">📂</span>
+            <span className="dropzone-text">
+              {dragOver ? 'Release to load' : 'Drag & drop a state.json here'}
+            </span>
+            <span className="dropzone-sub">or click to browse — no need to type a path</span>
+          </div>
 
           {loadProgress && loadProgress.total > 0 && (
             <div className="load-progress" role="progressbar"
