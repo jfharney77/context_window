@@ -10,6 +10,14 @@ function DeltaChip({ tokens }) {
   return <span className={`delta-chip ${cls}`}>+{tokens.toLocaleString()}</span>
 }
 
+function heatColor(fraction) {
+  const f = Math.max(0, Math.min(1, fraction))
+  const r = Math.round(56 + f * (248 - 56))
+  const g = Math.round(139 - f * (139 - 58))
+  const b = Math.round(237 - f * (237 - 47))
+  return `rgba(${r},${g},${b},${(0.08 + f * 0.30).toFixed(2)})`
+}
+
 export default function MessageTimeline({ messages, selected, onSelect, annotations = {}, onAnnotate, roleTheme, replayStep = null }) {
   const replayRowRef = useRef(null)
 
@@ -22,6 +30,8 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
   const [roleFilter, setRoleFilter] = useState('all')
   const [minTok, setMinTok] = useState('')
   const [maxTok, setMaxTok] = useState('')
+
+  const maxTokens = useMemo(() => Math.max(...(messages || []).map((m) => m.tokens), 1), [messages])
 
   const allRoles = useMemo(() => {
     const roles = new Set(messages.map((m) => m.role).filter(Boolean))
@@ -118,6 +128,7 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
           key={m.index}
           ref={isReplayCurrent ? replayRowRef : null}
           className={`row ${selected?.index === m.index ? 'active' : ''}${isReplayCurrent ? ' replay-current' : ''}`}
+          style={{ background: heatColor(m.tokens / maxTokens) }}
           onClick={() => onSelect(m)}
         >
           <span className="swatch" style={{ background: (roleTheme?.[m.category]) || CATEGORY_META[m.category]?.color }} />
