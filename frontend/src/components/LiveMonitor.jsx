@@ -54,10 +54,15 @@ export default function LiveMonitor({ onFreeze }) {
   // Transport for the live feed: WebSocket (bidirectional — supports a manual
   // "Refresh now" push) or the original Server-Sent Events stream.
   const [transport, setTransport] = useState('ws') // 'ws' | 'sse'
+  // Poll cadence the server reads the file at. Over WebSocket this is changed
+  // live (via the `set_interval` control message) without reconnecting; over
+  // SSE it's fixed at connection time, so changing it reconnects the stream.
+  const [intervalMs, setIntervalMs] = useState(500)
 
   const samplesRef = useRef([]) // [{ t, used }] for rate estimation
   const timelineRef = useRef(null)
   const connRef = useRef(null) // active EventSource or WebSocket
+  const intervalRef = useRef(intervalMs) // latest cadence for fresh connections
 
   // Consume one decoded frame from either transport — shapes are identical, so
   // the handling is shared. Returns nothing; updates component state.
@@ -92,7 +97,9 @@ export default function LiveMonitor({ onFreeze }) {
     if (!running || frozen || !path.trim()) return
     setStatus('connecting')
     setError(null)
-    const qs = `path=${encodeURIComponent(path.trim())}&session=${SESSION_ID}`
+    const qs =
+      `path=${encodeURIComponent(path.trim())}&session=${SESSION_ID}` +
+      `&interval_ms=${intervalRef.current}`
 
     if (transport === 'ws') {
       // ws(s):// mirrors the page's http(s):// scheme; Vite proxies /api with
@@ -143,7 +150,20 @@ export default function LiveMonitor({ onFreeze }) {
       es.close()
       if (connRef.current === es) connRef.current = null
     }
-  }, [running, frozen, path, transport])
+    // Over WebSocket the cadence is changed in place (see the set_interval
+    // effect below), so intervalMs isn't a dep here — only SSE reconnects.
+  }, [running, frozen, path, transport, transport === 'sse' ? intervalMs : null])
+
+  // Push a live cadence change to the open WebSocket without reconnecting,
+  // using the backend's `set_interval` control message. SSE can't be retuned
+  // mid-stream, so it relies on the reconnect wired into the effect above.
+  useEffect(() => {
+    intervalRef.current = intervalMs
+    const conn = connRef.current
+    if (conn instanceof WebSocket && conn.readyState === WebSocket.OPEN) {
+      conn.send(JSON.stringify({ cmd: 'set_interval', interval_ms: intervalMs }))
+    }
+  }, [intervalMs])
 
   // WebSocket-only: ask the server to re-read and push the file right now, even
   // if its mtime hasn't changed (handy for a file that's written atomically with
@@ -231,11 +251,27 @@ export default function LiveMonitor({ onFreeze }) {
             <option value="sse">SSE</option>
           </select>
         </label>
+        <label
+          className="live-transport"
+          title={
+            transport === 'ws'
+              ? 'Server poll cadence — changed live over the WebSocket'
+              : 'Server poll cadence — reconnects the SSE stream when changed'
+          }
+        >
+          <select value={intervalMs} onChange={(e) => setIntervalMs(Number(e.target.value))}>
+            <option value={250}>250ms</option>
+            <option value={500}>500ms</option>
+            <option value={1000}>1s</option>
+            <option value={2000}>2s</option>
+          </select>
+        </label>
       </form>
       <p className="loader-hint">
         Point this at a <code>state.json</code> that <code>cv_export.export_state_incremental()</code>{' '}
         rewrites during a run. Updates stream over{' '}
-        {transport === 'ws' ? 'a WebSocket' : 'SSE'} every 500ms.{' '}
+        {transport === 'ws' ? 'a WebSocket' : 'SSE'} every{' '}
+        {intervalMs >= 1000 ? `${intervalMs / 1000}s` : `${intervalMs}ms`}.{' '}
         <strong>Freeze</strong> pins the current frame and opens it in the Analyzer tab for
         drill-down.
       </p>

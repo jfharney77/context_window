@@ -828,3 +828,71 @@ earlier entries). The change is additive and isolated to the files above and
 follows the established endpoint/component/test conventions; the new tests should
 be run with `cd backend && .venv/bin/python -m pytest -q` once the environment
 permits.
+
+---
+
+# Improvements: WebSocket live streaming — live poll-cadence control
+
+## Context
+
+Streaming context-window updates over a WebSocket was already in place end to
+end: the backend serves `GET /api/watch/ws` (the bidirectional twin of the SSE
+`/api/watch/stream`), emitting the same `update`/`waiting`/`error`/`heartbeat`
+frames and accepting `refresh`, `set_interval`, and `set_path` control messages;
+the frontend `LiveMonitor` already defaulted to the WebSocket transport with a
+"Refresh now" push and a WS/SSE toggle.
+
+The one capability the server exposed but the **UI could not reach** was
+`set_interval` — there was no way to change the poll cadence from the browser,
+and no test exercised that command. This change closes that gap so the
+WebSocket integration is complete.
+
+## What changed
+
+### Frontend (`frontend/src/components/LiveMonitor.jsx`)
+
+- Added an `intervalMs` state (default 500ms) and a cadence `<select>`
+  (250ms / 500ms / 1s / 2s) next to the existing transport selector.
+- The selected cadence is sent on the **initial** connection via a new
+  `interval_ms` query param (both WS and SSE URLs).
+- Over **WebSocket** a cadence change is applied *in place*: a dedicated effect
+  sends `{cmd:"set_interval", interval_ms}` on the open socket — no reconnect,
+  so the frame/`seq` continuity is preserved. `intervalRef` mirrors the latest
+  value so a fresh connection opens at the current cadence.
+- Over **SSE** (which can't be retuned mid-stream) the cadence is a reconnect
+  dep, so changing it transparently re-opens the stream at the new interval.
+  This is done with a conditional dep (`transport === 'sse' ? intervalMs : null`)
+  so WS connections are *not* torn down on a cadence change.
+- The loader hint now reflects the chosen cadence instead of a hardcoded 500ms.
+
+No backend code changed — the `set_interval` handler in `watch_ws` already
+existed; this wires the UI to it.
+
+### Tests (`backend/test_main.py`)
+
+Two WebSocket tests alongside the existing watch suite:
+
+- `test_ws_set_interval_retunes_without_breaking_stream` — after a live
+  `set_interval`, a follow-up `refresh` still yields a higher-`seq` `update`,
+  proving the poll loop keeps serving frames through the retune.
+- `test_ws_set_interval_ignores_bad_payload` — a missing/non-numeric
+  `interval_ms` is swallowed (matches the handler's `except (KeyError, TypeError,
+  ValueError)`) and the stream stays usable (a subsequent `refresh` lands).
+
+## Scope / what remains
+
+- Cadence is changed live only over WebSocket; SSE relies on a reconnect (an
+  inherent limitation of a one-way `EventSource`, surfaced in the control's
+  tooltip). This mirrors "Refresh now" already being WS-only.
+- The cadence picker offers fixed presets rather than a free-form input — enough
+  to demonstrate live retuning without inviting pathological sub-50ms values
+  (the server floors at 50ms regardless).
+
+## Verification note
+
+`pytest` / `python` and `npx vite build` were both denied by the
+sandbox/permission mode in this session (same limitation noted in earlier
+entries), so the new tests and a production build could not be run here. The
+change follows the established endpoint/component/test conventions and is
+isolated to the two files above; run `cd backend && .venv/bin/python -m pytest -q`
+and `cd frontend && npx vite build` once the environment permits.

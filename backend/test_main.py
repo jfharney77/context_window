@@ -294,6 +294,37 @@ def test_ws_set_path_switches_target(client, tmp_path):
         assert second["used_tokens"] != first["used_tokens"]
 
 
+def test_ws_set_interval_retunes_without_breaking_stream(client, tmp_path):
+    state = {"model": "gpt-4o", "messages": [{"role": "human", "content": "hello world"}]}
+    p = write_state(tmp_path, state)
+    with client.websocket_connect(
+        f"/api/watch/ws?path={p}&session=wsinterval&interval_ms=500"
+    ) as ws:
+        first = _drain_until(ws, "update")
+        # Retune the poll cadence live; the loop must keep serving frames, so a
+        # follow-up refresh still produces a fresh (higher-seq) update.
+        ws.send_json({"cmd": "set_interval", "interval_ms": 50})
+        ws.send_json({"cmd": "refresh"})
+        second = _drain_until(ws, "update")
+        assert second["seq"] > first["seq"]
+
+
+def test_ws_set_interval_ignores_bad_payload(client, tmp_path):
+    state = {"model": "gpt-4o", "messages": [{"role": "human", "content": "hi"}]}
+    p = write_state(tmp_path, state)
+    with client.websocket_connect(
+        f"/api/watch/ws?path={p}&session=wsintervalbad&interval_ms=50"
+    ) as ws:
+        first = _drain_until(ws, "update")
+        # A malformed set_interval (missing/non-numeric value) is swallowed and
+        # leaves the stream usable, so a refresh still lands.
+        ws.send_json({"cmd": "set_interval"})
+        ws.send_json({"cmd": "set_interval", "interval_ms": "nope"})
+        ws.send_json({"cmd": "refresh"})
+        second = _drain_until(ws, "update")
+        assert second["seq"] > first["seq"]
+
+
 def test_ws_invalid_json_file_emits_error_then_recovers(client, tmp_path):
     p = tmp_path / "broken.json"
     p.write_text("{not valid json")
