@@ -1655,6 +1655,140 @@ button.primary:hover {
   text-align: right;
 }
 
+/* ---- Timeline scrubber --------------------------------------------------- */
+.scrubber-section {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+}
+
+.scrubber-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: #c9d1d9;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.scrubber-sub {
+  font-size: 11px;
+  font-weight: 400;
+  color: #8b949e;
+}
+
+.scrubber-wrap {
+  position: relative;
+}
+
+.scrubber-track {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  height: 72px;
+  padding: 4px;
+  background: #0d1117;
+  border-radius: 4px;
+  cursor: crosshair;
+  touch-action: none;
+  outline: none;
+}
+
+.scrubber-track.dragging {
+  cursor: grabbing;
+}
+
+.scrubber-track:focus-visible {
+  box-shadow: 0 0 0 2px #1f6feb;
+}
+
+.scrubber-bar {
+  flex: 1 1 0;
+  min-width: 1px;
+  border-radius: 1px 1px 0 0;
+  opacity: 0.55;
+  transition: opacity 0.08s ease;
+  pointer-events: none; /* let the track own all pointer math */
+}
+
+.scrubber-bar.sev-amber { box-shadow: inset 0 0 0 1px rgba(210, 153, 34, 0.5); }
+.scrubber-bar.sev-red { box-shadow: inset 0 0 0 1px rgba(248, 81, 73, 0.65); }
+
+.scrubber-bar.selected { opacity: 0.9; }
+
+.scrubber-bar.cursor {
+  opacity: 1;
+  box-shadow: 0 0 6px 1px rgba(88, 166, 255, 0.6);
+}
+
+.scrubber-cursor {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  margin-left: -1px;
+  background: #58a6ff;
+  pointer-events: none;
+  box-shadow: 0 0 4px rgba(88, 166, 255, 0.7);
+}
+
+.scrubber-readout {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  max-width: 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 9px;
+  background: #1c2128;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+  z-index: 5;
+  white-space: nowrap;
+}
+
+.scrubber-readout-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: #c9d1d9;
+}
+
+.scrubber-readout-tok {
+  font-size: 11px;
+  font-family: monospace;
+  font-weight: 600;
+}
+
+.scrubber-readout-tok.sev-green { color: #3fb950; }
+.scrubber-readout-tok.sev-amber { color: #d29922; }
+.scrubber-readout-tok.sev-red { color: #f85149; }
+
+.scrubber-readout-preview {
+  font-size: 11px;
+  color: #8b949e;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scrubber-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #8b949e;
+  margin-top: 4px;
+}
+
+.scrubber-peak {
+  color: #6e7681;
+}
+
 /* ---- Delta chip ---------------------------------------------------------- */
 .delta-chip {
   display: inline-block;
