@@ -548,3 +548,71 @@ def test_export_markdown_fence_survives_backticks_in_content(client, tmp_path):
     # The outer fence is longer than the inner ``` so the content is preserved.
     assert "````" in md
     assert "print(1)" in md
+
+
+# --- message retry planner -------------------------------------------------
+
+def test_retry_planner_no_state_returns_400(client):
+    # Force-clear any state a previous test left loaded.
+    main._messages = []
+    r = client.post("/api/retry_planner", json={})
+    assert r.status_code == 400
+
+
+def test_retry_planner_minifies_pretty_json(client, tmp_path):
+    # A pretty-printed JSON tool result should be rewritable via compact-json.
+    pretty = json.dumps(
+        {"results": [{"id": i, "name": "x" * 5} for i in range(40)]}, indent=2
+    )
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "human", "content": "search"},
+            {"role": "tool", "tool_name": "search", "content": pretty},
+        ],
+    })
+    r = client.post("/api/retry_planner", json={"min_tokens": 1, "top_n": 10})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["rewritable_count"] >= 1
+    tool_row = next(m for m in body["messages"] if m["tool_name"] == "search")
+    ids = {s["id"] for s in tool_row["suggestions"]}
+    assert "compact-json" in ids
+    assert tool_row["best_saved_tokens"] > 0
+    assert body["total_saved_tokens"] >= tool_row["best_saved_tokens"]
+    assert body["projected_used_tokens"] == body["used_tokens"] - body["total_saved_tokens"]
+
+
+def test_retry_planner_dedupes_repeated_lines(client, tmp_path):
+    repetitive = "\n".join(["WARN: retrying connection"] * 80)
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [{"role": "tool", "tool_name": "log", "content": repetitive}],
+    })
+    r = client.post("/api/retry_planner", json={"min_tokens": 1})
+    body = r.json()
+    row = body["messages"][0]
+    ids = {s["id"] for s in row["suggestions"]}
+    assert "dedupe-lines" in ids
+
+
+def test_retry_planner_skips_already_compact_messages(client, tmp_path):
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [{"role": "human", "content": "hello there friend"}],
+    })
+    r = client.post("/api/retry_planner", json={"min_tokens": 1})
+    body = r.json()
+    assert body["rewritable_count"] == 0
+    assert body["total_saved_tokens"] == 0
+
+
+def test_retry_planner_respects_min_tokens_floor(client, tmp_path):
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [{"role": "tool", "content": json.dumps({"a": 1}, indent=2)}],
+    })
+    r = client.post("/api/retry_planner", json={"min_tokens": 100000})
+    body = r.json()
+    assert body["analyzed_count"] == 0
+    assert body["messages"] == []

@@ -1971,3 +1971,207 @@ button.primary:hover {
   0%, 100% { outline-color: #f0883e; }
   50%       { outline-color: #f0883e88; }
 }
+/* ---------------------------------------------------------------------------
+   Message retry planner — cheaper rewrites of high-token messages
+   --------------------------------------------------------------------------- */
+.retry-section {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
+.retry-title {
+  margin: 0 0 6px;
+  font-size: 14px;
+  color: #c9d1d9;
+}
+
+.retry-hint {
+  font-size: 12px;
+  color: #8b949e;
+  margin: 0 0 10px;
+}
+
+.retry-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.retry-result {
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+.retry-ok {
+  color: #3fb950;
+}
+
+.retry-summary {
+  color: #c9d1d9;
+  line-height: 1.5;
+  margin-bottom: 12px;
+}
+
+.retry-dollars {
+  color: #3fb950;
+}
+
+.retry-approx {
+  color: #d29922;
+  font-size: 12px;
+}
+
+.retry-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.retry-row {
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: #0d1117;
+}
+
+.retry-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.retry-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.retry-idx-btn {
+  background: none;
+  border: none;
+  color: #58a6ff;
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.retry-idx-btn:hover {
+  text-decoration: underline;
+}
+
+.retry-cat {
+  font-size: 12px;
+  color: #c9d1d9;
+}
+
+.retry-tool {
+  font-size: 11px;
+  color: #8b949e;
+  background: #21262d;
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.retry-orig-tokens {
+  font-size: 12px;
+  color: #8b949e;
+  margin-left: auto;
+}
+
+.retry-best {
+  font-size: 12px;
+  color: #3fb950;
+  font-weight: 600;
+}
+
+.retry-preview {
+  font-size: 11px;
+  color: #6e7681;
+  margin: 6px 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.retry-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.retry-chip {
+  background: #21262d;
+  border: 1px solid #30363d;
+  border-radius: 12px;
+  color: #c9d1d9;
+  font-size: 11px;
+  padding: 3px 9px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.retry-chip:hover {
+  border-color: #58a6ff;
+}
+
+.retry-chip.best {
+  border-color: #3fb950;
+  color: #3fb950;
+}
+
+.retry-chip.open {
+  background: #388bfd22;
+  border-color: #58a6ff;
+}
+
+.retry-lossy-tag {
+  background: #9e6a03;
+  color: #fff;
+  font-size: 9px;
+  text-transform: uppercase;
+  border-radius: 3px;
+  padding: 0 4px;
+  letter-spacing: 0.04em;
+}
+
+.retry-sample {
+  margin-top: 8px;
+  border-top: 1px dashed #30363d;
+  padding-top: 8px;
+}
+
+.retry-sample-meta {
+  font-size: 12px;
+  color: #8b949e;
+  margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.retry-sample-text {
+  background: #010409;
+  border: 1px solid #21262d;
+  border-radius: 4px;
+  padding: 8px;
+  font-size: 11px;
+  color: #8b949e;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow: auto;
+  margin: 0;
+}

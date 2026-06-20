@@ -8,6 +8,7 @@ import asyncio
 import functools
 import hashlib
 import json
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -882,6 +883,236 @@ def trim_to_fit(req: TrimToFitRequest):
         "pct_after": round(100 * tokens_after / _state.get("context_window_tokens", 128_000), 2),
         "trimmed_path": trimmed_path,
         "trimmed_messages": [m["index"] for m in kept],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Message retry planner — suggest cheaper rewrites of high-token messages
+# ---------------------------------------------------------------------------
+#
+# These are *lossless-ish* mechanical rewrites (no model call): each takes a
+# message's text and returns a cheaper variant, or None when it doesn't apply /
+# wouldn't help. The planner re-tokenizes each variant with the loaded model's
+# tokenizer so the savings shown are real counts, not estimates. The transforms
+# are deliberately conservative — they shrink representation (whitespace, JSON
+# indentation, repeated lines, embedded blobs) rather than meaning, except for
+# ``truncate-middle`` which is explicitly lossy and labelled as such.
+
+_BLANK_RUN_RE = re.compile(r"[ \t]{2,}")
+_DATA_URI_RE = re.compile(r"data:[\w.+/-]+;base64,[A-Za-z0-9+/=\n]+")
+_BLOB_RE = re.compile(r"[A-Za-z0-9+/]{200,}={0,2}")
+
+
+def _rw_compact_json(text: str):
+    """Minify pretty-printed JSON (a common shape for verbose tool results)."""
+    s = text.strip()
+    if not (s.startswith("{") or s.startswith("[")):
+        return None
+    try:
+        obj = json.loads(s)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    compact = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    return compact if compact != s else None
+
+
+def _rw_strip_blobs(text: str):
+    """Replace embedded data: URIs and long base64 runs with a short marker."""
+    new = _DATA_URI_RE.sub("[base64 data URI elided]", text)
+    new = _BLOB_RE.sub("[long blob elided]", new)
+    return new if new != text else None
+
+
+def _rw_dedupe_lines(text: str):
+    """Drop consecutive duplicate lines (repetitive logs / tool output)."""
+    out: list[str] = []
+    prev = None
+    removed = 0
+    for ln in text.split("\n"):
+        if ln == prev and ln.strip():
+            removed += 1
+            continue
+        out.append(ln)
+        prev = ln
+    return "\n".join(out) if removed else None
+
+
+def _rw_collapse_whitespace(text: str):
+    """Trim trailing whitespace and collapse runs of blank lines / spaces."""
+    out: list[str] = []
+    blanks = 0
+    for ln in text.split("\n"):
+        ln = ln.rstrip()
+        if not ln:
+            blanks += 1
+            if blanks > 1:
+                continue
+        else:
+            blanks = 0
+        out.append(ln)
+    collapsed = _BLANK_RUN_RE.sub(" ", "\n".join(out))
+    return collapsed if collapsed != text else None
+
+
+def _rw_truncate_middle(text: str, head: int = 800, tail: int = 400):
+    """Lossy: keep the head and tail of a very long message, elide the middle."""
+    if len(text) <= head + tail + 200:
+        return None
+    elided = len(text) - head - tail
+    return (
+        text[:head].rstrip()
+        + f"\n\n… [{elided:,} characters elided — see original message] …\n\n"
+        + text[-tail:].lstrip()
+    )
+
+
+# id -> (label, description, fn, lossy). Order matters: the "combined" pipeline
+# applies them top-to-bottom, and the per-strategy list is rendered in this order.
+_REWRITE_STRATEGIES = [
+    ("compact-json", "Minify JSON",
+     "Re-serialize pretty-printed JSON without indentation or spacing.",
+     _rw_compact_json, False),
+    ("strip-blobs", "Strip embedded blobs",
+     "Replace base64 data URIs and long opaque blobs with a short marker.",
+     _rw_strip_blobs, False),
+    ("dedupe-lines", "Drop duplicate lines",
+     "Remove consecutive repeated lines (common in logs and tool dumps).",
+     _rw_dedupe_lines, False),
+    ("collapse-whitespace", "Collapse whitespace",
+     "Trim trailing spaces and collapse blank-line and space runs.",
+     _rw_collapse_whitespace, False),
+    ("truncate-middle", "Keep head + tail",
+     "Lossy — replace the middle of a long message with an elision marker.",
+     _rw_truncate_middle, True),
+]
+
+
+def _suggest_rewrites(text: str, tok: "Tokenizer", before: int) -> tuple[list[dict], dict | None]:
+    """Apply every rewrite strategy to ``text`` and report the ones that help.
+
+    Returns ``(suggestions, best)``. Each suggestion carries real before/after
+    token counts (re-tokenized with ``tok``). A synthetic ``combined`` suggestion
+    chains the lossless strategies (and finally the lossy truncation) so the user
+    can see the maximum realistic savings in one click. ``best`` is the single
+    suggestion with the largest saving (or None when nothing applies).
+    """
+    suggestions: list[dict] = []
+    for sid, label, desc, fn, lossy in _REWRITE_STRATEGIES:
+        rewritten = fn(text)
+        if rewritten is None or rewritten == text:
+            continue
+        after = count_tokens(rewritten, tok)
+        if after >= before:
+            continue  # no actual win for this tokenizer
+        suggestions.append({
+            "id": sid,
+            "label": label,
+            "description": desc,
+            "lossy": lossy,
+            "tokens_after": after,
+            "saved_tokens": before - after,
+            "saved_pct": round(100 * (before - after) / before, 1) if before else 0,
+            "sample": rewritten[:200],
+        })
+
+    # Combined pipeline: chain all strategies so savings compound. Built only when
+    # more than one strategy fired, and only kept if it beats the best single one.
+    chained = text
+    chained_lossy = False
+    for _sid, _label, _desc, fn, lossy in _REWRITE_STRATEGIES:
+        out = fn(chained)
+        if out is not None and out != chained:
+            chained = out
+            chained_lossy = chained_lossy or lossy
+    if chained != text and len(suggestions) > 1:
+        after = count_tokens(chained, tok)
+        if after < before:
+            suggestions.append({
+                "id": "combined",
+                "label": "Combined (all of the above)",
+                "description": "Apply every applicable rewrite in sequence.",
+                "lossy": chained_lossy,
+                "tokens_after": after,
+                "saved_tokens": before - after,
+                "saved_pct": round(100 * (before - after) / before, 1) if before else 0,
+                "sample": chained[:200],
+            })
+
+    best = max(suggestions, key=lambda s: s["saved_tokens"], default=None)
+    return suggestions, best
+
+
+class RetryPlannerRequest(BaseModel):
+    """Options for the message retry planner.
+
+    ``min_tokens`` floors which messages are worth analysing; ``top_n`` caps how
+    many of the heaviest qualifying messages are returned (the planner always
+    inspects the most expensive first).
+    """
+    top_n: int = 10
+    min_tokens: int = 150
+
+
+@app.post("/api/retry_planner")
+def retry_planner(req: RetryPlannerRequest):
+    """Suggest cheaper mechanical rewrites for the loaded run's heaviest messages.
+
+    Walks the most expensive messages (those at/above ``min_tokens``, heaviest
+    first, capped at ``top_n``) and, for each, returns the rewrite strategies that
+    would actually shrink it under the loaded model's tokenizer — with real
+    before/after token counts. Aggregates the best-per-message saving into a
+    projected window usage so the UI can show "rewrite these N to reclaim ~X
+    tokens" without an LLM call.
+    """
+    if not _messages:
+        raise HTTPException(400, "No state loaded")
+
+    window = _state.get("context_window_tokens", 128_000)
+    used = sum(m["tokens"] for m in _messages)
+
+    min_tokens = max(0, req.min_tokens)
+    top_n = max(1, req.top_n)
+    # Heaviest qualifying messages first — that's where rewrites pay off most.
+    candidates = sorted(
+        (m for m in _messages if m["tokens"] >= min_tokens),
+        key=lambda m: m["tokens"],
+        reverse=True,
+    )[:top_n]
+
+    results = []
+    total_best_saved = 0
+    for m in candidates:
+        suggestions, best = _suggest_rewrites(m["text"], _tok, m["tokens"])
+        if not suggestions:
+            continue
+        total_best_saved += best["saved_tokens"]
+        results.append({
+            "index": m["index"],
+            "role": m["role"],
+            "category": m["category"],
+            "tool_name": m.get("tool_name"),
+            "tokens": m["tokens"],
+            "preview": m["preview"],
+            "suggestions": suggestions,
+            "best_id": best["id"],
+            "best_saved_tokens": best["saved_tokens"],
+        })
+
+    projected = used - total_best_saved
+    return {
+        "context_window_tokens": window,
+        "used_tokens": used,
+        "pct_used": round(100 * used / window, 2) if window else 0,
+        "min_tokens": min_tokens,
+        "top_n": top_n,
+        "analyzed_count": len(candidates),
+        "rewritable_count": len(results),
+        "total_saved_tokens": total_best_saved,
+        "projected_used_tokens": projected,
+        "projected_pct_used": round(100 * projected / window, 2) if window else 0,
+        "tokenizer": _tok.name,
+        "tokenizer_approximate": _tok.approximate,
+        "messages": results,
     }
 
 

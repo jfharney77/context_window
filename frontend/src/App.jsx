@@ -14,6 +14,7 @@ import RoleThemePicker from './components/RoleThemePicker'
 import ReplayControls from './components/ReplayControls'
 import RedactorPanel, { useRedactor } from './components/RedactorPanel'
 import ToolCallGraph from './components/ToolCallGraph'
+import RetryPlanner from './components/RetryPlanner'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
@@ -896,6 +897,15 @@ export default function App() {
               <CompactionPreview preview={preview} />
 
               <TrimToFit state={state} />
+
+              <RetryPlanner
+                state={state}
+                pricePerKTok={pricePerKTok}
+                onSelectMsg={(idx) => {
+                  const m = state.messages.find((x) => x.index === idx)
+                  if (m) select(m)
+                }}
+              />
 
               <ToolCallGraph
                 messages={displayState.messages}
