@@ -1566,6 +1566,11 @@ class CompareModelsRequest(BaseModel):
     content: str | None = None
     models: list[str] | None = None
     window_override: int | None = None
+    # Model name to measure every other model against. When omitted (or not one
+    # of the compared models) the most token-efficient model in the lineup is
+    # used, so every delta is "how many more tokens this model spends on the same
+    # text". Lets the UI answer e.g. "gpt-4 (cl100k) costs +12% vs gpt-4o (o200k)".
+    baseline: str | None = None
 
 
 def _summarize_for_model(messages: list[dict], model: str, window: int) -> dict:
@@ -1645,11 +1650,25 @@ def compare_models(req: CompareModelsRequest):
     ]
     results.sort(key=lambda r: r["used_tokens"])
 
+    # Pick the baseline every model is measured against. Honour an explicit
+    # request when it names one of the compared models; otherwise use the
+    # lightest (results are sorted lightest-first), so deltas read as the extra
+    # tokens a less-efficient tokenizer spends on the identical conversation.
+    baseline = next((r for r in results if r["model"] == req.baseline), results[0])
+    baseline_used = baseline["used_tokens"]
+    for r in results:
+        delta = r["used_tokens"] - baseline_used
+        r["delta_vs_baseline"] = delta
+        r["pct_vs_baseline"] = round(100 * delta / baseline_used, 1) if baseline_used else 0
+        r["is_baseline"] = r["model"] == baseline["model"]
+
     categories = sorted({cat for r in results for cat in r["totals_by_category"]})
     return {
         "source_model": raw.get("model", "unknown"),
         "message_count": len(messages),
         "window_override": req.window_override,
+        "baseline_model": baseline["model"],
+        "baseline_used_tokens": baseline_used,
         "categories": categories,
         "models": results,
     }

@@ -1085,3 +1085,74 @@ environment permits.
   hover-only; wiring selection would require loading both branches into a
   drill-down store).
 - Support comparing >2 branches (fan-out from one fork point).
+
+---
+
+# [Integration] GPT-4 context comparison — baseline-relative token deltas
+
+## What this adds
+
+The multi-model comparison (`/api/compare_models` + the **Models** tab) already
+loaded one `state.json` into each model's tokenizer and showed per-category and
+total token counts side by side. What it *couldn't* answer directly was the
+question the feature is really for: **how many more (or fewer) tokens does one
+model's tokenizer spend on the exact same conversation than another's** — e.g.
+gpt-4 (cl100k_base) vs gpt-4o (o200k_base). The reader had to eyeball two totals
+and do the subtraction.
+
+This change makes that delta first-class: every model is now measured against a
+chosen **baseline** model, with a signed token delta and percentage.
+
+## Backend (`backend/main.py`)
+
+- `CompareModelsRequest` gains an optional `baseline` field (a model name). When
+  omitted — or when it doesn't name one of the compared models — the most
+  token-efficient model in the lineup is used (results are already sorted
+  lightest-first), so deltas read as "extra tokens this tokenizer spends".
+- `compare_models` now computes, per model: `delta_vs_baseline`
+  (`used_tokens − baseline_used`), `pct_vs_baseline`, and `is_baseline`. The
+  response gains `baseline_model` and `baseline_used_tokens`. An explicit heavier
+  baseline yields negative deltas for more-efficient tokenizers, so the sign is
+  meaningful in both directions.
+- No new tokenization work: counts are the same per-tokenizer content-hash-cached
+  encodes already done; the deltas are pure arithmetic over them.
+
+## Frontend (`frontend/src/components/ModelCompare.jsx`)
+
+- A **Baseline** `<select>` next to the "pin window" control (defaults to "most
+  efficient"; lists the currently-selected models). Its value is sent as
+  `baseline` and the comparison re-runs on the next Compare.
+- Each model row head shows a badge: `baseline` for the reference model, else a
+  coloured signed delta (`+1,240 (+12.3%)`), orange when this tokenizer is more
+  expensive than the baseline, green when cheaper.
+- A new **vs baseline** row in the per-category table, and the baseline model +
+  its token count surfaced in the result summary line.
+
+## Frontend styling (`frontend/src/styles.css`)
+
+Additive `.mc-baseline-select`, `.mc-baseline-tag`, and `.mc-delta(.up/.down)`
+classes, following the existing `.mc-*` palette/convention.
+
+## Tests (`backend/test_main.py`)
+
+Three tests appended: default baseline is the lightest model (delta 0, all others
+≥ 0, deltas equal `used − baseline_used`); an explicit heavier baseline (`gpt-4`)
+gives gpt-4o a negative delta/percentage; an unknown baseline name falls back to
+the lightest compared model.
+
+## Verification status
+
+Per the recorded environment quirk, `python`/`pytest` and the Vite/npm build are
+blocked under this sandbox, so the new tests and a production build could not be
+executed here. The backend change is pure arithmetic layered onto the existing,
+tested `_summarize_for_model` results, and the React additions mirror the
+component's existing patterns; both were verified by close review. Run
+`cd backend && .venv/bin/python -m pytest -k compare_models` and
+`cd frontend && npx vite build` once the environment permits.
+
+## Possible follow-ups
+
+- Per-message tokenizer divergence (which individual messages tokenize most
+  differently across models), not just the aggregate baseline delta.
+- A rough cost estimate per model (delta × published $/token) alongside the token
+  delta, so the comparison reads in dollars as well as tokens.

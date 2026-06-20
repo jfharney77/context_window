@@ -410,6 +410,49 @@ def test_compare_models_validates_messages(client, tmp_path):
     assert "message[0]" in r.json()["detail"]
 
 
+def test_compare_models_baseline_defaults_to_lightest(client, tmp_path):
+    # No baseline requested => the lightest (first, since sorted) model is the
+    # baseline, so its delta is 0 and every other delta is non-negative.
+    r = _compare(client, tmp_path, {
+        "messages": [{"role": "human", "content": "hello world from the agent " * 20}],
+    }, models=["gpt-4o", "gpt-4"])
+    body = r.json()
+    assert body["baseline_model"] == body["models"][0]["model"]
+    assert body["baseline_used_tokens"] == body["models"][0]["used_tokens"]
+    assert body["models"][0]["is_baseline"] is True
+    assert body["models"][0]["delta_vs_baseline"] == 0
+    for m in body["models"]:
+        assert m["delta_vs_baseline"] >= 0
+        # delta is exactly used minus the baseline's used count.
+        assert m["delta_vs_baseline"] == m["used_tokens"] - body["baseline_used_tokens"]
+
+
+def test_compare_models_explicit_baseline_signs_deltas(client, tmp_path):
+    # Pinning the baseline to a heavier model makes more-efficient models report
+    # a negative delta_vs_baseline (they spend fewer tokens on the same text).
+    r = _compare(client, tmp_path, {
+        "messages": [{"role": "human", "content": "hello world from the agent " * 20}],
+    }, models=["gpt-4o", "gpt-4"], baseline="gpt-4")
+    by_model = {m["model"]: m for m in r.json()["models"]}
+    assert r.json()["baseline_model"] == "gpt-4"
+    assert by_model["gpt-4"]["is_baseline"] is True
+    assert by_model["gpt-4"]["delta_vs_baseline"] == 0
+    # cl100k (gpt-4) spends more tokens than o200k (gpt-4o) on the same English
+    # text, so gpt-4o reads as a negative delta against the gpt-4 baseline.
+    assert by_model["gpt-4o"]["delta_vs_baseline"] < 0
+    assert by_model["gpt-4o"]["pct_vs_baseline"] < 0
+
+
+def test_compare_models_unknown_baseline_falls_back_to_lightest(client, tmp_path):
+    r = _compare(client, tmp_path, {
+        "messages": [{"role": "human", "content": "hi there"}],
+    }, models=["gpt-4o", "gpt-4"], baseline="not-a-compared-model")
+    body = r.json()
+    # Unknown baseline name => fall back to the lightest compared model.
+    assert body["baseline_model"] == body["models"][0]["model"]
+    assert body["models"][0]["is_baseline"] is True
+
+
 # --- compaction preview ----------------------------------------------------
 
 def test_compaction_preview_requires_loaded_state(client):

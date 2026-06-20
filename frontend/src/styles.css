@@ -1188,6 +1188,56 @@ h2 {
   font-size: 11px;
 }
 
+.mc-baseline-select {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: #8b949e;
+}
+
+.mc-baseline-select select {
+  background: #0d1117;
+  border: 1px solid #30363d;
+  color: #e6edf3;
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+
+/* Baseline-relative cost badge in each model's row head. "up" = this tokenizer
+   spends more tokens than the baseline on the same text; "down" = fewer. */
+.mc-baseline-tag {
+  background: #1f2d3d;
+  border: 1px solid #58a6ff;
+  color: #58a6ff;
+  border-radius: 4px;
+  padding: 1px 7px;
+  font-size: 11px;
+}
+
+.mc-delta {
+  border-radius: 4px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-family: monospace;
+  background: #21262d;
+  border: 1px solid #30363d;
+  color: #8b949e;
+}
+
+.mc-delta.up {
+  color: #f0883e;
+  border-color: #5a3c1f;
+  background: #2d2113;
+}
+
+.mc-delta.down {
+  color: #3fb950;
+  border-color: #1f4d2a;
+  background: #122017;
+}
+
 /* The track spans the widest window across the compared models; every row uses
    the same scale so usage is comparable. .mc-fill holds the category segments
    (token usage on that shared scale); .mc-window-line marks where this model's

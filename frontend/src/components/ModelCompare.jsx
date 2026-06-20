@@ -17,6 +17,20 @@ const PRESET_MODELS = [
 // window across the compared models) so token usage is directly comparable
 // between models; a vertical marker shows where *this* model's window ends, so
 // overflow is visible as segments spilling past the line.
+// Render a model's token cost relative to the baseline: "baseline" for the
+// reference model, otherwise a signed delta + percentage. Negative means this
+// model's tokenizer is *more* efficient than the baseline on the same text.
+function baselineBadge(m) {
+    if (m.is_baseline) return <span className="mc-baseline-tag">baseline</span>
+    if (m.delta_vs_baseline === 0) return <span className="mc-delta">±0</span>
+    const up = m.delta_vs_baseline > 0
+    return (
+        <span className={`mc-delta ${up ? 'up' : 'down'}`}>
+            {up ? '+' : '−'}{fmt(Math.abs(m.delta_vs_baseline))} ({up ? '+' : '−'}{Math.abs(m.pct_vs_baseline)}%)
+        </span>
+    )
+}
+
 function ModelRow({ m, scaleWindow, categories }) {
     const pct = (tokens) => (scaleWindow ? (100 * tokens) / scaleWindow : 0)
     const showLine = m.context_window_tokens < scaleWindow
@@ -26,6 +40,7 @@ function ModelRow({ m, scaleWindow, categories }) {
                 <span className="mc-model">{m.model}</span>
                 <span className={m.tokenizer_approximate ? 'approx' : ''}>{m.tokenizer}</span>
                 {m.tokenizer_approximate && <span className="approx-tag">approx</span>}
+                {baselineBadge(m)}
                 {!m.fits && <span className="mc-overflow-tag">overflows by {fmt(m.overflow_tokens)}</span>}
             </div>
             <div className="mc-track">
@@ -74,6 +89,8 @@ export default function ModelCompare() {
     const [selected, setSelected] = useState(() => new Set(PRESET_MODELS))
     const [extra, setExtra] = useState('')
     const [pinWindow, setPinWindow] = useState(false)
+    // Empty string => let the backend pick the most efficient model as baseline.
+    const [baseline, setBaseline] = useState('')
     const [result, setResult] = useState(null)
     const [error, setError] = useState(null)
     const [loading, setLoading] = useState(false)
@@ -114,6 +131,8 @@ export default function ModelCompare() {
                 // Pin every model to a common window so the bars isolate
                 // tokenizer differences rather than window-size differences.
                 window_override: pinWindow ? 200000 : null,
+                // Measure every model against this one (empty => lightest).
+                baseline: baseline || null,
             }
             const res = await fetch('/api/compare_models', {
                 method: 'POST',
@@ -211,6 +230,15 @@ export default function ModelCompare() {
                     />
                     Pin all to a common 200k window (isolate tokenizer differences)
                 </label>
+                <label className="mc-baseline-select">
+                    Baseline
+                    <select value={baseline} onChange={(e) => setBaseline(e.target.value)}>
+                        <option value="">most efficient</option>
+                        {modelList().map((model) => (
+                            <option key={model} value={model}>{model}</option>
+                        ))}
+                    </select>
+                </label>
                 <button onClick={compare} disabled={loading || !canCompare}>
                     {loading ? 'Comparing…' : 'Compare models →'}
                 </button>
@@ -224,6 +252,7 @@ export default function ModelCompare() {
                         <span><span className="k">Source</span> {result.source_model}</span>
                         <span><span className="k">Messages</span> {result.message_count}</span>
                         <span><span className="k">Models</span> {result.models.length}</span>
+                        <span><span className="k">Baseline</span> {result.baseline_model} ({fmt(result.baseline_used_tokens)})</span>
                         {result.window_override && (
                             <span><span className="k">Window</span> pinned to {fmt(result.window_override)}</span>
                         )}
@@ -283,6 +312,16 @@ export default function ModelCompare() {
                                     <td>% used</td>
                                     {result.models.map((m) => (
                                         <td key={m.model} className={m.pct_used > 80 ? 'diff-pct-hot' : ''}>{m.pct_used}%</td>
+                                    ))}
+                                </tr>
+                                <tr>
+                                    <td>vs baseline</td>
+                                    {result.models.map((m) => (
+                                        <td key={m.model}>
+                                            {m.is_baseline
+                                                ? '—'
+                                                : `${m.delta_vs_baseline > 0 ? '+' : '−'}${fmt(Math.abs(m.delta_vs_baseline))} (${m.delta_vs_baseline > 0 ? '+' : '−'}${Math.abs(m.pct_vs_baseline)}%)`}
+                                        </td>
                                     ))}
                                 </tr>
                             </tbody>
