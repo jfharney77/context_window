@@ -11,6 +11,7 @@ import ModelCompare from './components/ModelCompare'
 import TrimToFit from './components/TrimToFit'
 import TokenVelocity from './components/TokenVelocity'
 import RoleThemePicker from './components/RoleThemePicker'
+import ReplayControls from './components/ReplayControls'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
@@ -125,6 +126,12 @@ export default function App() {
   const [annotationDraft, setAnnotationDraft] = useState('')
   // Role colour theme
   const [roleTheme, setRoleTheme] = useState(loadTheme)
+  // Replay / time-travel
+  const [replayActive, setReplayActive] = useState(false)
+  const [replayStep, setReplayStep] = useState(0)
+  const [replayPlaying, setReplayPlaying] = useState(false)
+  const [replaySpeed, setReplaySpeed] = useState(1)
+  const [replayState, setReplayState] = useState(null)
   const inputRef = useRef(null)
   const fileRef = useRef(null)
 
@@ -223,6 +230,10 @@ export default function App() {
   function applyLoaded(data) {
     setState(data)
     setCompaction(null)
+    setReplayActive(false)
+    setReplayStep(0)
+    setReplayPlaying(false)
+    setReplayState(null)
   }
 
   async function load(p) {
@@ -466,6 +477,30 @@ export default function App() {
     saveTheme(t)
   }
 
+  function enterReplay() {
+    if (!state?.messages?.length) return
+    setReplayStep(state.messages.length - 1)
+    setReplayState(state)
+    setReplayActive(true)
+    setReplayPlaying(false)
+  }
+
+  function exitReplay() {
+    setReplayActive(false)
+    setReplayPlaying(false)
+    setReplayState(null)
+  }
+
+  useEffect(() => {
+    if (!replayActive) return
+    const ctrl = new AbortController()
+    fetch(`/api/replay/${replayStep}`, { signal: ctrl.signal })
+      .then((r) => r.json())
+      .then((data) => { if (data.messages) setReplayState(data) })
+      .catch(() => {})
+    return () => ctrl.abort()
+  }, [replayActive, replayStep])
+
   const saveAnnotation = useCallback((idx, text) => {
     setAnnotations((prev) => {
       const next = { ...prev }
@@ -479,7 +514,8 @@ export default function App() {
     })
   }, [])
 
-  const window_ = state?.context_window_tokens ?? 0
+  const displayState = replayActive && replayState ? replayState : state
+  const window_ = displayState?.context_window_tokens ?? 0
 
   return (
     <div className="app">
@@ -753,9 +789,38 @@ export default function App() {
                 </label>
               </div>
 
-              <TokenVelocity messages={state.messages} windowTokens={window_} />
+              {state?.messages?.length > 1 && !replayActive && (
+                <button
+                  type="button"
+                  className="ghost replay-launch-btn"
+                  onClick={enterReplay}
+                  title="Step through the conversation message by message"
+                >
+                  ⏪ Replay conversation
+                </button>
+              )}
 
-              <ContextBar state={state} selected={selected} onSelect={select} roleTheme={roleTheme} />
+              {replayActive && (
+                <ReplayControls
+                  step={replayStep}
+                  total={state.messages.length}
+                  playing={replayPlaying}
+                  speed={replaySpeed}
+                  onStep={setReplayStep}
+                  onTogglePlay={setReplayPlaying}
+                  onSpeed={setReplaySpeed}
+                  onExit={exitReplay}
+                />
+              )}
+
+              <TokenVelocity
+                messages={displayState.messages}
+                windowTokens={window_}
+                replayStep={replayActive ? replayStep : null}
+                allMessages={replayActive ? state.messages : null}
+              />
+
+              <ContextBar state={displayState} selected={selected} onSelect={select} roleTheme={roleTheme} />
 
               <CompactionPreview preview={preview} />
 
@@ -772,7 +837,7 @@ export default function App() {
               />
 
               <MessageTimeline
-                messages={state.messages}
+                messages={displayState.messages}
                 selected={selected}
                 onSelect={select}
                 annotations={annotations}
@@ -781,6 +846,7 @@ export default function App() {
                   setAnnotationDraft(annotations[idx] || '')
                 }}
                 roleTheme={roleTheme}
+                replayStep={replayActive ? replayStep : null}
               />
 
               {editingAnnotation !== null && (

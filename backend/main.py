@@ -1453,6 +1453,52 @@ def export_csv():
 # Sibling run discovery — list loadable state files from partner projects
 # ---------------------------------------------------------------------------
 
+@app.get("/api/replay/{step}")
+def replay_step(step: int):
+    """Return a synthetic summary snapshot containing only ``messages[0..step]``.
+
+    All tokenization is served from ``_MSG_CACHE`` / ``_TOKEN_COUNT_CACHE`` so
+    stepping through a 1 000-message file is essentially free after the initial
+    load.  The payload shape is identical to ``/api/load`` so the frontend can
+    pass it straight to the same rendering components.
+
+    Raises ``HTTPException`` 404 if no state is loaded, 400 if ``step`` is out
+    of range.
+    """
+    if not _messages:
+        raise HTTPException(404, "No state loaded — load a file first")
+    n = len(_messages)
+    if step < 0 or step >= n:
+        raise HTTPException(400, f"step must be 0..{n - 1}")
+
+    window = _state.get("context_window_tokens", 128_000)
+    totals: dict[str, int] = {}
+    running = 0
+    summaries = []
+    for msg in _messages[: step + 1]:
+        cat = msg["category"]
+        tok_count = msg["tokens"]
+        totals[cat] = totals.get(cat, 0) + tok_count
+        summaries.append({k: v for k, v in msg.items() if k != "text"})
+        running += tok_count
+
+    return {
+        "model": _state.get("model", "unknown"),
+        "timestamp": _state.get("timestamp"),
+        "tools": _state.get("tools", []),
+        "context_window_tokens": window,
+        "used_tokens": running,
+        "free_tokens": max(window - running, 0),
+        "pct_used": round(100 * running / window, 2) if window else 0,
+        "totals_by_category": totals,
+        "tokenizer": _tok.name,
+        "tokenizer_approximate": _tok.approximate,
+        "messages": summaries,
+        "replay_step": step,
+        "replay_total": n,
+    }
+
+
 @app.get("/api/sibling_runs")
 def list_sibling_runs():
     """Scan sibling project directories for loadable state.json files.

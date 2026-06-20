@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect, useRef } from 'react'
 import { CATEGORY_META, fmt } from '../shared'
 
 // Vertical list of every message with search + filter controls at the top.
@@ -10,7 +10,14 @@ function DeltaChip({ tokens }) {
   return <span className={`delta-chip ${cls}`}>+{tokens.toLocaleString()}</span>
 }
 
-export default function MessageTimeline({ messages, selected, onSelect, annotations = {}, onAnnotate, roleTheme }) {
+export default function MessageTimeline({ messages, selected, onSelect, annotations = {}, onAnnotate, roleTheme, replayStep = null }) {
+  const replayRowRef = useRef(null)
+
+  useEffect(() => {
+    if (replayStep !== null && replayRowRef.current) {
+      replayRowRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+  }, [replayStep])
   const [query, setQuery] = useState('')
   const [roleFilter, setRoleFilter] = useState('all')
   const [minTok, setMinTok] = useState('')
@@ -104,10 +111,13 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
         <div className="no-results">No messages match the current filters.</div>
       )}
 
-      {filtered.map((m) => (
+      {filtered.map((m) => {
+        const isReplayCurrent = replayStep !== null && m.index === replayStep
+        return (
         <div
           key={m.index}
-          className={`row ${selected?.index === m.index ? 'active' : ''}`}
+          ref={isReplayCurrent ? replayRowRef : null}
+          className={`row ${selected?.index === m.index ? 'active' : ''}${isReplayCurrent ? ' replay-current' : ''}`}
           onClick={() => onSelect(m)}
         >
           <span className="swatch" style={{ background: (roleTheme?.[m.category]) || CATEGORY_META[m.category]?.color }} />
@@ -133,7 +143,8 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
             </button>
           )}
         </div>
-      ))}
+        )
+      })}
     </section>
   )
 }

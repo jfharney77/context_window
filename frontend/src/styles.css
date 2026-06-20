@@ -1589,3 +1589,112 @@ button.primary:hover {
 .mc-table td:first-child .swatch {
   margin-right: 6px;
 }
+
+/* ---- Replay / time-travel controls --------------------------------------- */
+.replay-launch-btn {
+  margin: 8px 0 4px;
+  font-size: 13px;
+}
+
+.replay-controls {
+  background: #161b22;
+  border: 1px solid #388bfd55;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 8px 0;
+}
+
+.replay-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.replay-badge {
+  font-size: 12px;
+  font-weight: 600;
+  color: #58a6ff;
+  background: #0d2044;
+  border: 1px solid #388bfd55;
+  border-radius: 6px;
+  padding: 2px 8px;
+}
+
+.replay-counter {
+  font-size: 13px;
+  color: #c9d1d9;
+}
+
+.replay-pct {
+  font-size: 12px;
+  color: #8b949e;
+}
+
+.replay-exit {
+  margin-left: auto;
+  font-size: 12px;
+  color: #f85149;
+  border-color: #f8514955;
+}
+
+.replay-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.replay-btn {
+  font-size: 18px;
+  font-weight: 700;
+  padding: 2px 10px;
+  line-height: 1;
+}
+
+.replay-play-btn {
+  min-width: 90px;
+  font-size: 13px;
+}
+
+.replay-play-btn.playing {
+  background: #9e6a03;
+  border-color: #d29922;
+}
+
+.replay-slider {
+  flex: 1;
+  min-width: 160px;
+  cursor: pointer;
+  accent-color: #58a6ff;
+}
+
+.replay-speed-group {
+  display: flex;
+  gap: 4px;
+}
+
+.replay-speed-btn {
+  font-size: 11px;
+  padding: 2px 7px;
+}
+
+.replay-speed-btn.active {
+  background: #388bfd33;
+  border-color: #58a6ff;
+  color: #58a6ff;
+}
+
+/* Active message row in replay mode */
+.row.replay-current {
+  outline: 2px solid #f0883e;
+  outline-offset: -2px;
+  border-radius: 4px;
+  animation: replay-pulse 1s ease-in-out infinite;
+}
+
+@keyframes replay-pulse {
+  0%, 100% { outline-color: #f0883e; }
+  50%       { outline-color: #f0883e88; }
+}
