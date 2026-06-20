@@ -1,4 +1,37 @@
+import { useState } from 'react'
 import { TOKEN_COLORS, fmt } from '../shared'
+
+const LAZY_THRESHOLD = 4000
+const LAZY_HEAD = 200
+const LAZY_TAIL = 200
+
+function LazyText({ text }) {
+  const [expanded, setExpanded] = useState(false)
+  if (!text || text.length <= LAZY_THRESHOLD || expanded) {
+    return (
+      <pre className="content">
+        {text}
+        {expanded && text.length > LAZY_THRESHOLD && (
+          <button className="lazy-collapse-btn" onClick={() => setExpanded(false)}>
+            ▲ Collapse
+          </button>
+        )}
+      </pre>
+    )
+  }
+  const head = text.slice(0, LAZY_HEAD)
+  const tail = text.slice(-LAZY_TAIL)
+  const hidden = text.length - LAZY_HEAD - LAZY_TAIL
+  return (
+    <pre className="content">
+      {head}
+      <button className="lazy-expand-btn" onClick={() => setExpanded(true)}>
+        … show full {text.length.toLocaleString()} chars ({hidden.toLocaleString()} hidden) …
+      </button>
+      {tail}
+    </pre>
+  )
+}
 
 // Drill-down for one selected message: metadata plus a Text/Tokens toggle.
 // `detail` (full text + token_list) loads asynchronously, so render a spinner
@@ -38,7 +71,7 @@ export default function MessageDetail({ selected, detail, showTokens, onToggleTo
               ))}
             </div>
           ) : (
-            <pre className="content">{detail.text}</pre>
+            <LazyText text={detail.text} />
           )}
         </>
       ) : (

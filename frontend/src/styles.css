@@ -1745,6 +1745,29 @@ button.primary:hover {
   color: #c9b3ff;
 }
 
+/* ---- Lazy-render long tool outputs --------------------------------------- */
+.lazy-expand-btn,
+.lazy-collapse-btn {
+  display: block;
+  width: 100%;
+  margin: 6px 0;
+  padding: 4px 10px;
+  background: #1c2128;
+  border: 1px dashed #388bfd;
+  border-radius: 4px;
+  color: #58a6ff;
+  font-size: 11px;
+  font-family: monospace;
+  cursor: pointer;
+  text-align: center;
+}
+
+.lazy-expand-btn:hover,
+.lazy-collapse-btn:hover {
+  background: #22272e;
+  color: #79c0ff;
+}
+
 /* ---- Tool-call dependency graph ------------------------------------------ */
 .tool-graph-section {
   margin: 12px 0;
