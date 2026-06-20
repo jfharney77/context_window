@@ -419,7 +419,9 @@ def test_compaction_preview_triggered_and_recommended_set(client, tmp_path):
     # A conversation that overflows a tiny threshold: the preview should trigger
     # and recommend a prefix of the oldest candidates.
     msgs = [{"role": "system", "content": "sys"}]
-    msgs += [{"role": "human", "content": "word " * 50} for _ in range(8)]
+    # ~100 tokens each x 8 ≈ 800 tokens, comfortably over the 500-token (50% of
+    # 1000) threshold so the preview triggers with room for a recommended prefix.
+    msgs += [{"role": "human", "content": "word " * 100} for _ in range(8)]
     msgs += [{"role": "ai", "content": "tail"}]
     load(client, tmp_path, {
         "model": "gpt-4o",
