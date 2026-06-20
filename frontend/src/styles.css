@@ -1590,6 +1590,41 @@ button.primary:hover {
   margin-right: 6px;
 }
 
+/* ---- Tool-call cluster grouping ------------------------------------------ */
+.tool-cluster {
+  margin: 4px 0;
+}
+
+.tool-cluster-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  background: #1c2128;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #8b949e;
+  cursor: pointer;
+  text-align: left;
+}
+
+.tool-cluster-header:hover {
+  background: #22272e;
+  color: #c9d1d9;
+}
+
+.cluster-label {
+  flex: 1;
+}
+
+.row-tool-child {
+  margin-left: 18px;
+  border-left: 2px solid #30363d;
+}
+
 /* ---- Replay / time-travel controls --------------------------------------- */
 .replay-launch-btn {
   margin: 8px 0 4px;

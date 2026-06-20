@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef } from 'react'
+import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { CATEGORY_META, fmt } from '../shared'
 
 // Vertical list of every message with search + filter controls at the top.
@@ -57,6 +57,33 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
   }, [messages, query, roleFilter, minTok, maxTok])
 
   const active = query || roleFilter !== 'all' || minTok || maxTok
+
+  const [collapsedClusters, setCollapsedClusters] = useState({})
+  const toggleCluster = useCallback((key) => setCollapsedClusters((p) => ({ ...p, [key]: !p[key] })), [])
+
+  const groups = useMemo(() => {
+    const result = []
+    let i = 0
+    while (i < filtered.length) {
+      const m = filtered[i]
+      const isToolMsg = m.category === 'tool' || m.role === 'tool'
+      if (isToolMsg) {
+        let j = i
+        while (j < filtered.length && (filtered[j].category === 'tool' || filtered[j].role === 'tool')) j++
+        const slice = filtered.slice(i, j)
+        if (slice.length >= 2) {
+          const totalTok = slice.reduce((s, x) => s + x.tokens, 0)
+          const key = `cluster-${slice[0].index}`
+          result.push({ type: 'cluster', key, messages: slice, totalTok })
+          i = j
+          continue
+        }
+      }
+      result.push({ type: 'message', message: m })
+      i++
+    }
+    return result
+  }, [filtered])
 
   function clearFilters() {
     setQuery('')
@@ -121,39 +148,87 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
         <div className="no-results">No messages match the current filters.</div>
       )}
 
-      {filtered.map((m) => {
+      {groups.map((g) => {
+        if (g.type === 'cluster') {
+          const collapsed = collapsedClusters[g.key]
+          return (
+            <div key={g.key} className="tool-cluster">
+              <button
+                type="button"
+                className="tool-cluster-header"
+                onClick={() => toggleCluster(g.key)}
+              >
+                <span>{collapsed ? '▶' : '▼'}</span>
+                <span className="cluster-label">🔧 Tool burst — {g.messages.length} calls, {fmt(g.totalTok)} tokens</span>
+              </button>
+              {!collapsed && g.messages.map((m) => {
+                const isReplayCurrent = replayStep !== null && m.index === replayStep
+                return (
+                  <div
+                    key={m.index}
+                    ref={isReplayCurrent ? replayRowRef : null}
+                    className={`row row-tool-child ${selected?.index === m.index ? 'active' : ''}${isReplayCurrent ? ' replay-current' : ''}`}
+                    style={{ background: heatColor(m.tokens / maxTokens) }}
+                    onClick={() => onSelect(m)}
+                  >
+                    <span className="swatch" style={{ background: (roleTheme?.[m.category]) || CATEGORY_META[m.category]?.color }} />
+                    <span className="row-role">
+                      #{m.index} {m.role}
+                      {m.tool_name ? ` · ${m.tool_name}` : ''}
+                      {m.tool_calls?.length ? ` → ${m.tool_calls.map((t) => t.name).join(', ')}` : ''}
+                    </span>
+                    <span className="row-tokens">{fmt(m.tokens)} tok</span>
+                    <DeltaChip tokens={m.delta ?? m.tokens} />
+                    <span className="row-preview">{m.preview}</span>
+                    {annotations[m.index] && (
+                      <span className="row-annotation-badge" title={annotations[m.index]}>📝</span>
+                    )}
+                    {onAnnotate && (
+                      <button type="button" className="row-annotate-btn"
+                        title={annotations[m.index] ? 'Edit note' : 'Add note'}
+                        onClick={(e) => { e.stopPropagation(); onAnnotate(m.index) }}>
+                        {annotations[m.index] ? '✏️' : '＋'}
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )
+        }
+        const m = g.message
         const isReplayCurrent = replayStep !== null && m.index === replayStep
         return (
-        <div
-          key={m.index}
-          ref={isReplayCurrent ? replayRowRef : null}
-          className={`row ${selected?.index === m.index ? 'active' : ''}${isReplayCurrent ? ' replay-current' : ''}`}
-          style={{ background: heatColor(m.tokens / maxTokens) }}
-          onClick={() => onSelect(m)}
-        >
-          <span className="swatch" style={{ background: (roleTheme?.[m.category]) || CATEGORY_META[m.category]?.color }} />
-          <span className="row-role">
-            #{m.index} {m.role}
-            {m.tool_name ? ` · ${m.tool_name}` : ''}
-            {m.tool_calls?.length ? ` → ${m.tool_calls.map((t) => t.name).join(', ')}` : ''}
-          </span>
-          <span className="row-tokens">{fmt(m.tokens)} tok</span>
-          <DeltaChip tokens={m.delta ?? m.tokens} />
-          <span className="row-preview">{m.preview}</span>
-          {annotations[m.index] && (
-            <span className="row-annotation-badge" title={annotations[m.index]}>📝</span>
-          )}
-          {onAnnotate && (
-            <button
-              type="button"
-              className="row-annotate-btn"
-              title={annotations[m.index] ? 'Edit note' : 'Add note'}
-              onClick={(e) => { e.stopPropagation(); onAnnotate(m.index) }}
-            >
-              {annotations[m.index] ? '✏️' : '＋'}
-            </button>
-          )}
-        </div>
+          <div
+            key={m.index}
+            ref={isReplayCurrent ? replayRowRef : null}
+            className={`row ${selected?.index === m.index ? 'active' : ''}${isReplayCurrent ? ' replay-current' : ''}`}
+            style={{ background: heatColor(m.tokens / maxTokens) }}
+            onClick={() => onSelect(m)}
+          >
+            <span className="swatch" style={{ background: (roleTheme?.[m.category]) || CATEGORY_META[m.category]?.color }} />
+            <span className="row-role">
+              #{m.index} {m.role}
+              {m.tool_name ? ` · ${m.tool_name}` : ''}
+              {m.tool_calls?.length ? ` → ${m.tool_calls.map((t) => t.name).join(', ')}` : ''}
+            </span>
+            <span className="row-tokens">{fmt(m.tokens)} tok</span>
+            <DeltaChip tokens={m.delta ?? m.tokens} />
+            <span className="row-preview">{m.preview}</span>
+            {annotations[m.index] && (
+              <span className="row-annotation-badge" title={annotations[m.index]}>📝</span>
+            )}
+            {onAnnotate && (
+              <button
+                type="button"
+                className="row-annotate-btn"
+                title={annotations[m.index] ? 'Edit note' : 'Add note'}
+                onClick={(e) => { e.stopPropagation(); onAnnotate(m.index) }}
+              >
+                {annotations[m.index] ? '✏️' : '＋'}
+              </button>
+            )}
+          </div>
         )
       })}
     </section>
