@@ -58,15 +58,20 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
 
   const active = query || roleFilter !== 'all' || minTok || maxTok
 
+  const [systemCollapsed, setSystemCollapsed] = useState(true)
   const [collapsedClusters, setCollapsedClusters] = useState({})
   const toggleCluster = useCallback((key) => setCollapsedClusters((p) => ({ ...p, [key]: !p[key] })), [])
+
+  const systemMessages = useMemo(() => filtered.filter((m) => m.category === 'system' || m.role === 'system'), [filtered])
+  const systemTokens = useMemo(() => systemMessages.reduce((s, m) => s + m.tokens, 0), [systemMessages])
 
   const groups = useMemo(() => {
     const result = []
     let i = 0
     while (i < filtered.length) {
       const m = filtered[i]
-      const isToolMsg = m.category === 'tool' || m.role === 'tool'
+      const isSys = m.category === 'system' || m.role === 'system'
+      const isToolMsg = !isSys && (m.category === 'tool' || m.role === 'tool')
       if (isToolMsg) {
         let j = i
         while (j < filtered.length && (filtered[j].category === 'tool' || filtered[j].role === 'tool')) j++
@@ -79,7 +84,7 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
           continue
         }
       }
-      result.push({ type: 'message', message: m })
+      result.push({ type: 'message', message: m, isSystem: isSys })
       i++
     }
     return result
@@ -148,7 +153,15 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
         <div className="no-results">No messages match the current filters.</div>
       )}
 
+      {systemMessages.length > 0 && (
+        <button type="button" className="tool-cluster-header system-prompt-header" onClick={() => setSystemCollapsed((v) => !v)}>
+          <span>{systemCollapsed ? '▶' : '▼'}</span>
+          <span className="cluster-label">System prompt — {fmt(systemTokens)} tokens</span>
+        </button>
+      )}
+
       {groups.map((g) => {
+        if (g.isSystem && systemCollapsed) return null
         if (g.type === 'cluster') {
           const collapsed = collapsedClusters[g.key]
           return (
