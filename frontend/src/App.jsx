@@ -12,6 +12,7 @@ import TrimToFit from './components/TrimToFit'
 import TokenVelocity from './components/TokenVelocity'
 import RoleThemePicker from './components/RoleThemePicker'
 import ReplayControls from './components/ReplayControls'
+import RedactorPanel, { useRedactor } from './components/RedactorPanel'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
@@ -126,6 +127,8 @@ export default function App() {
   const [annotationDraft, setAnnotationDraft] = useState('')
   // Role colour theme
   const [roleTheme, setRoleTheme] = useState(loadTheme)
+  // Regex redactor
+  const { patterns: redactPatterns, updatePatterns: updateRedactPatterns, active: redactActive, setActive: setRedactActive, redact } = useRedactor()
   // Replay / time-travel
   const [replayActive, setReplayActive] = useState(false)
   const [replayStep, setReplayStep] = useState(0)
@@ -515,6 +518,12 @@ export default function App() {
   }, [])
 
   const displayState = replayActive && replayState ? replayState : state
+
+  const displayMessages = useMemo(() => {
+    const msgs = displayState?.messages ?? []
+    if (!redactActive) return msgs
+    return msgs.map((m) => ({ ...m, preview: redact(m.preview) }))
+  }, [displayState, redactActive, redact])
   const window_ = displayState?.context_window_tokens ?? 0
 
   return (
@@ -742,6 +751,12 @@ export default function App() {
                   {showTopMessages ? '🏆 Hide top messages' : '🏆 Top messages'}
                 </button>
                 <RoleThemePicker theme={roleTheme} onChange={applyTheme} />
+                <RedactorPanel
+                  patterns={redactPatterns}
+                  onUpdate={updateRedactPatterns}
+                  active={redactActive}
+                  onToggle={setRedactActive}
+                />
               </section>
 
               {showTopMessages && top5Messages.length > 0 && (
@@ -837,7 +852,7 @@ export default function App() {
               />
 
               <MessageTimeline
-                messages={displayState.messages}
+                messages={displayMessages}
                 selected={selected}
                 onSelect={select}
                 annotations={annotations}
@@ -890,8 +905,8 @@ export default function App() {
 
               {selected && (
                 <MessageDetail
-                  selected={selected}
-                  detail={detail}
+                  selected={{ ...selected, preview: redact(selected.preview) }}
+                  detail={detail ? { ...detail, text: redact(detail.text) } : detail}
                   showTokens={showTokens}
                   onToggleTokens={setShowTokens}
                 />
