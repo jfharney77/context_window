@@ -1016,3 +1016,72 @@ could not be run here. Changes are scoped to one component (whose two duplicate
 render paths were merged into one shared helper) plus additive CSS, following the
 file's established class-name and grouping conventions. Run
 `cd frontend && npx vite build` once the environment permits.
+
+# Improvements: Branch comparison mode
+
+## Summary
+
+A new **Branches** tab compares two *alternate continuations of the same
+conversation* (a retry, a regenerated answer, a different tool path) and
+highlights exactly where they diverge in token usage. Where the existing **Diff**
+tab compares two arbitrary runs whole, branch comparison understands that two
+branches share a common prefix — the history before they forked — and isolates
+the token cost of each branch's divergent tail.
+
+## What changed
+
+### Backend (`backend/main.py`)
+
+- New `POST /api/branch_compare` endpoint (`BranchCompareRequest`). Each branch is
+  supplied as a server path or uploaded JSON text, same convention as `/api/diff`
+  (the loader helper is reused verbatim).
+- `_msg_identity(msg)` gives a stable per-message identity (role + content +
+  tool_calls + tool_name, positional fields excluded). The endpoint walks both
+  branches from index 0 while identities match to find the **divergence index** —
+  the first forking turn — and the shared prefix length.
+- `_branch_tail_stats(messages, start, window)` computes the divergent tail's
+  per-category totals, token sum, and window share for one branch.
+- The response carries: the shared-prefix token cost and per-category totals
+  (paid by both branches), each branch's divergent-tail breakdown + full totals,
+  a `divergent_delta_by_category` (B − A) and `divergent_token_delta`, plus a
+  `fully_shared` flag for identical branches. Tokenization reuses `_build_summary`
+  and the existing content-hash token cache, so shared text isn't re-encoded.
+
+### Frontend
+
+- New `frontend/src/components/BranchCompare.jsx`, modeled on `DiffView` for input
+  handling (path or upload per side). Renders, per branch, a single context bar
+  where the **shared prefix is drawn faded** and the **divergent tail in full
+  category colour**, with a dashed amber seam marking the fork point — so the
+  divergence reads visually. Above the bars a sentence states the shared prefix
+  size and the fork index; a verdict line names the cheaper branch after the fork.
+  A delta table breaks down divergent token usage by category (B − A).
+- `App.jsx`: imported the component and added a **Branches** tab between Diff and
+  Models.
+- `styles.css`: additive `.branch-*` classes (faded shared segments, dashed fork
+  seam, summary/verdict callouts), grouped under a new "Branch comparison" header
+  following the file's existing convention.
+
+## Tests (`backend/test_main.py`)
+
+Six tests appended covering: fork-point detection with a longer B answer
+(`divergent_token_delta > 0`), identical branches (`fully_shared`), immediate
+divergence (empty shared prefix), shared-token accounting (prefix-only category
+totals), the content-text input path, and the missing-input 400.
+
+## Verification status
+
+Python/pytest and the Vite build are both blocked under this environment's
+sandbox (the recorded env quirk), so the tests and a production build could not be
+executed here. The backend endpoint reuses the same load/validate/summarize
+helpers as `/api/diff`, and the React component mirrors `DiffView` (which builds
+cleanly); both were verified by close review. Run `cd backend && .venv/bin/python
+-m pytest -k branch_compare` and `cd frontend && npx vite build` once the
+environment permits.
+
+## Possible follow-ups
+
+- Click a divergent message to drill into its tokens (currently the tail bars are
+  hover-only; wiring selection would require loading both branches into a
+  drill-down store).
+- Support comparing >2 branches (fan-out from one fork point).

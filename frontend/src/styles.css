@@ -990,6 +990,56 @@ h2 {
   color: #3fb950;
 }
 
+/* --- Branch comparison --------------------------------------------------- */
+
+.branch-summary {
+  margin-bottom: 16px;
+}
+
+.branch-fork-note {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-left: 3px solid #f59e0b;
+  border-radius: 6px;
+  padding: 10px 14px;
+  font-size: 13px;
+  color: #c9d1d9;
+}
+
+.branch-identical {
+  border-left-color: #3fb950;
+}
+
+.branch-verdict {
+  margin-top: 8px;
+  font-size: 13px;
+  color: #8b949e;
+  padding: 0 4px;
+}
+
+/* The shared prefix is drawn faded so the full-colour divergent tail stands
+   out as each branch's own contribution. */
+.branch-seg-shared {
+  opacity: 0.32;
+}
+
+/* A vertical seam marking the fork point inside a branch bar. */
+.branch-fork-seam {
+  width: 2px;
+  min-width: 2px;
+  align-self: stretch;
+  background: repeating-linear-gradient(
+    to bottom, #f59e0b 0, #f59e0b 4px, transparent 4px, transparent 8px
+  );
+  flex: 0 0 auto;
+}
+
+.branch-bar {
+  display: flex;
+  height: 36px;
+  margin-bottom: 6px;
+}
+
 /* --- Multi-model comparison ---------------------------------------------- */
 
 .model-compare {

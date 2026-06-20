@@ -647,3 +647,83 @@ def test_retry_planner_respects_min_tokens_floor(client, tmp_path):
     body = r.json()
     assert body["analyzed_count"] == 0
     assert body["messages"] == []
+
+
+# --- branch comparison ------------------------------------------------------
+
+def _branches(client, tmp_path, state_a, state_b, **body):
+    pa = tmp_path / "branch_a.json"
+    pb = tmp_path / "branch_b.json"
+    pa.write_text(json.dumps(state_a))
+    pb.write_text(json.dumps(state_b))
+    return client.post("/api/branch_compare",
+                       json={"path_a": str(pa), "path_b": str(pb), **body})
+
+
+def _common_prefix():
+    return [
+        {"role": "system", "content": "You are helpful."},
+        {"role": "human", "content": "What is the capital of France?"},
+    ]
+
+
+def test_branch_compare_finds_fork_point(client, tmp_path):
+    pre = _common_prefix()
+    a = {"model": "gpt-4o", "messages": pre + [{"role": "ai", "content": "Paris."}]}
+    b = {"model": "gpt-4o", "messages": pre + [
+        {"role": "ai", "content": "The capital of France is Paris, a city on the Seine."}]}
+    r = _branches(client, tmp_path, a, b)
+    assert r.status_code == 200
+    body = r.json()
+    # Two shared messages, fork at index 2.
+    assert body["shared_prefix_count"] == 2
+    assert body["divergence_index"] == 2
+    assert body["fully_shared"] is False
+    assert body["a"]["divergent_message_count"] == 1
+    assert body["b"]["divergent_message_count"] == 1
+    # B's answer is longer, so it spends more tokens after the fork.
+    assert body["divergent_token_delta"] > 0
+
+
+def test_branch_compare_identical_branches(client, tmp_path):
+    s = {"model": "gpt-4o", "messages": _common_prefix() + [{"role": "ai", "content": "Paris."}]}
+    r = _branches(client, tmp_path, s, dict(s))
+    body = r.json()
+    assert body["fully_shared"] is True
+    assert body["divergence_index"] == 3
+    assert body["divergent_token_delta"] == 0
+    assert body["a"]["divergent_tokens"] == 0
+
+
+def test_branch_compare_immediate_divergence(client, tmp_path):
+    a = {"model": "gpt-4o", "messages": [{"role": "human", "content": "alpha"}]}
+    b = {"model": "gpt-4o", "messages": [{"role": "human", "content": "beta"}]}
+    body = _branches(client, tmp_path, a, b).json()
+    assert body["shared_prefix_count"] == 0
+    assert body["shared_tokens"] == 0
+    assert body["a"]["divergent_message_count"] == 1
+
+
+def test_branch_compare_shared_tokens_counted(client, tmp_path):
+    pre = _common_prefix()
+    a = {"model": "gpt-4o", "messages": pre + [{"role": "ai", "content": "x"}]}
+    b = {"model": "gpt-4o", "messages": pre + [{"role": "ai", "content": "y"}]}
+    body = _branches(client, tmp_path, a, b).json()
+    assert body["shared_tokens"] > 0
+    # Shared category totals only cover the prefix (system + human), no ai turn.
+    assert "ai" not in body["shared_totals_by_category"]
+
+
+def test_branch_compare_content_inputs(client, tmp_path):
+    pre = _common_prefix()
+    a = {"model": "gpt-4o", "messages": pre + [{"role": "ai", "content": "Paris."}]}
+    b = {"model": "gpt-4o", "messages": pre + [{"role": "ai", "content": "Lyon? No, Paris."}]}
+    r = client.post("/api/branch_compare", json={
+        "content_a": json.dumps(a), "content_b": json.dumps(b)})
+    assert r.status_code == 200
+    assert r.json()["divergence_index"] == 2
+
+
+def test_branch_compare_requires_input(client):
+    r = client.post("/api/branch_compare", json={})
+    assert r.status_code == 400

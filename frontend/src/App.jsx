@@ -7,6 +7,7 @@ import CompactionPanel from './components/CompactionPanel'
 import CompactionPreview from './components/CompactionPreview'
 import LiveMonitor from './components/LiveMonitor'
 import DiffView from './components/DiffView'
+import BranchCompare from './components/BranchCompare'
 import ModelCompare from './components/ModelCompare'
 import TrimToFit from './components/TrimToFit'
 import TokenVelocity from './components/TokenVelocity'
@@ -112,7 +113,7 @@ export default function App() {
   const [compaction, setCompaction] = useState(null)
   const [preview, setPreview] = useState(null)
   const [recents, setRecents] = useState(loadRecents)
-  const [tab, setTab] = useState('analyzer') // 'analyzer' | 'live' | 'diff' | 'models'
+  const [tab, setTab] = useState('analyzer') // 'analyzer' | 'live' | 'diff' | 'branches' | 'models'
   const [siblingRuns, setSiblingRuns] = useState(null) // null = not loaded yet
   const [siblingLoading, setSiblingLoading] = useState(false)
   // Token budget alarm
@@ -590,6 +591,13 @@ export default function App() {
         </button>
         <button
           type="button"
+          className={`tab ${tab === 'branches' ? 'active' : ''}`}
+          onClick={() => setTab('branches')}
+        >
+          Branches
+        </button>
+        <button
+          type="button"
           className={`tab ${tab === 'models' ? 'active' : ''}`}
           onClick={() => setTab('models')}
         >
@@ -600,6 +608,8 @@ export default function App() {
       {tab === 'live' && <LiveMonitor onFreeze={freezeFromLive} />}
 
       {tab === 'diff' && <DiffView />}
+
+      {tab === 'branches' && <BranchCompare />}
 
       {tab === 'models' && <ModelCompare />}
 

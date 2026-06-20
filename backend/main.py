@@ -1388,6 +1388,167 @@ def diff_states(req: DiffRequest):
 
 
 # ---------------------------------------------------------------------------
+# Branch comparison — two alternate continuations of the same conversation
+# ---------------------------------------------------------------------------
+
+class BranchCompareRequest(BaseModel):
+    """Compare two alternate conversation branches.
+
+    Each branch is a state.json supplied as a server path or uploaded JSON text
+    (same convention as ``/api/diff``). The two branches are expected to share a
+    common prefix (the history before they forked) and then diverge — this
+    endpoint locates the fork point and reports how token usage differs from
+    there on.
+    """
+    path_a: str | None = None
+    path_b: str | None = None
+    content_a: str | None = None
+    content_b: str | None = None
+    label_a: str = "Branch A"
+    label_b: str = "Branch B"
+
+
+def _msg_identity(msg: dict) -> str:
+    """Stable identity for a raw message, used to align two branches.
+
+    Two messages are "the same turn" when their role, content, and tool calls
+    match — that's what makes a shared prefix shared. Positional fields the
+    summary adds (index, start, …) are intentionally excluded.
+    """
+    return json.dumps(
+        {
+            "role": msg.get("role"),
+            "content": msg.get("content"),
+            "tool_calls": msg.get("tool_calls"),
+            "tool_name": msg.get("tool_name"),
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+
+
+def _branch_tail_stats(messages: list[dict], start: int, window: int) -> dict:
+    """Token stats for the divergent tail of a branch (messages[start:]).
+
+    ``messages`` are summary entries (carry ``tokens``/``category``). Returns the
+    tail's per-category totals, token sum, and its share of the window, plus the
+    tail entries themselves so the UI can render each branch's divergent path.
+    """
+    tail = messages[start:]
+    totals: dict[str, int] = {}
+    for m in tail:
+        totals[m["category"]] = totals.get(m["category"], 0) + m["tokens"]
+    tail_tokens = sum(m["tokens"] for m in tail)
+    return {
+        "divergent_message_count": len(tail),
+        "divergent_tokens": tail_tokens,
+        "divergent_pct_of_window": round(100 * tail_tokens / window, 2) if window else 0,
+        "totals_by_category": totals,
+        "messages": tail,
+    }
+
+
+@app.post("/api/branch_compare")
+def branch_compare(req: BranchCompareRequest):
+    """Compare two alternate conversation branches and locate where they diverge.
+
+    Walks both branches from the start, matching messages by identity (role +
+    content + tool calls), to find the shared prefix and the first message where
+    they fork. Returns the shared-prefix token cost (paid by both branches), and
+    for each branch the divergent tail's token usage broken down by category — so
+    you can see which continuation costs more context, and exactly which turn the
+    extra cost starts at.
+    """
+    def load_raw(path: str | None, content: str | None) -> dict:
+        if content:
+            try:
+                return json.loads(content)
+            except json.JSONDecodeError as e:
+                raise HTTPException(400, f"Invalid JSON: {e}")
+        if path:
+            p = Path(path).expanduser()
+            if not p.is_file():
+                raise HTTPException(404, f"File not found: {p}")
+            try:
+                return json.loads(p.read_text())
+            except json.JSONDecodeError as e:
+                raise HTTPException(400, f"Invalid JSON in {p.name}: {e}")
+        raise HTTPException(400, "Provide path_a/path_b or content_a/content_b")
+
+    raw_a = load_raw(req.path_a, req.content_a)
+    raw_b = load_raw(req.path_b, req.content_b)
+    summary_a, full_a, _ = _build_summary(raw_a)
+    summary_b, full_b, _ = _build_summary(raw_b)
+
+    # Find the divergence point: the first index where the aligned messages stop
+    # matching (or the end of the shorter branch). Everything before it is the
+    # shared prefix both branches paid for.
+    msgs_a = raw_a["messages"]
+    msgs_b = raw_b["messages"]
+    divergence = 0
+    limit = min(len(msgs_a), len(msgs_b))
+    while divergence < limit and _msg_identity(msgs_a[divergence]) == _msg_identity(msgs_b[divergence]):
+        divergence += 1
+
+    # Shared-prefix token cost. The prefix is identical, so either branch's
+    # per-message counts give the same total under the same tokenizer; we use A's.
+    shared_msgs = summary_a["messages"][:divergence]
+    shared_totals: dict[str, int] = {}
+    for m in shared_msgs:
+        shared_totals[m["category"]] = shared_totals.get(m["category"], 0) + m["tokens"]
+    shared_tokens = sum(m["tokens"] for m in shared_msgs)
+
+    window = summary_a["context_window_tokens"]
+    tail_a = _branch_tail_stats(summary_a["messages"], divergence, window)
+    tail_b = _branch_tail_stats(summary_b["messages"], divergence, window)
+
+    # Per-category delta of the divergent tails (B − A): where the branches'
+    # extra context actually differs.
+    all_cats = sorted(set(tail_a["totals_by_category"]) | set(tail_b["totals_by_category"]))
+    divergent_delta = {
+        cat: tail_b["totals_by_category"].get(cat, 0) - tail_a["totals_by_category"].get(cat, 0)
+        for cat in all_cats
+    }
+
+    fully_shared = divergence == len(msgs_a) == len(msgs_b)
+    return {
+        "label_a": req.label_a,
+        "label_b": req.label_b,
+        "a": {
+            "label": req.label_a,
+            "model": summary_a["model"],
+            "tokenizer": summary_a["tokenizer"],
+            "tokenizer_approximate": summary_a["tokenizer_approximate"],
+            "context_window_tokens": window,
+            "used_tokens": summary_a["used_tokens"],
+            "pct_used": summary_a["pct_used"],
+            "message_count": len(msgs_a),
+            **tail_a,
+        },
+        "b": {
+            "label": req.label_b,
+            "model": summary_b["model"],
+            "tokenizer": summary_b["tokenizer"],
+            "tokenizer_approximate": summary_b["tokenizer_approximate"],
+            "context_window_tokens": window,
+            "used_tokens": summary_b["used_tokens"],
+            "pct_used": summary_b["pct_used"],
+            "message_count": len(msgs_b),
+            **tail_b,
+        },
+        "divergence_index": divergence,
+        "shared_prefix_count": divergence,
+        "shared_tokens": shared_tokens,
+        "shared_pct_of_window": round(100 * shared_tokens / window, 2) if window else 0,
+        "shared_totals_by_category": shared_totals,
+        "shared_messages": shared_msgs,
+        "fully_shared": fully_shared,
+        "divergent_delta_by_category": divergent_delta,
+        "divergent_token_delta": tail_b["divergent_tokens"] - tail_a["divergent_tokens"],
+    }
+
+
+# ---------------------------------------------------------------------------
 # Multi-model comparison — same conversation, different models side by side
 # ---------------------------------------------------------------------------
 
