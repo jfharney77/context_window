@@ -1371,6 +1371,221 @@ button.primary:hover {
   background: #2ea043;
 }
 
+/* ---- Trim to fit --------------------------------------------------------- */
+.trim-section {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
+.trim-title {
+  margin: 0 0 6px;
+  font-size: 14px;
+  color: #c9d1d9;
+}
+
+.trim-hint {
+  font-size: 12px;
+  color: #8b949e;
+  margin: 0 0 10px;
+}
+
+.trim-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.trim-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #8b949e;
+}
+
+.trim-pct {
+  font-size: 12px;
+  color: #8b949e;
+}
+
+.trim-result {
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+.trim-ok {
+  color: #3fb950;
+}
+
+.trim-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 8px 0;
+}
+
+.trim-badge {
+  background: #f97316;
+  color: #fff;
+  font-size: 11px;
+  font-family: monospace;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.trim-written {
+  margin-top: 8px;
+  font-size: 13px;
+  color: #3fb950;
+}
+
+/* ---- Token velocity sparkline ------------------------------------------- */
+.velocity-section {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+}
+
+.velocity-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: #c9d1d9;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.velocity-sub {
+  font-size: 11px;
+  font-weight: 400;
+  color: #8b949e;
+}
+
+.velocity-wrap {
+  position: relative;
+}
+
+.velocity-svg {
+  display: block;
+  width: 100%;
+  height: 56px;
+  border-radius: 4px;
+  background: #0d1117;
+}
+
+.velocity-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #8b949e;
+  margin-top: 2px;
+}
+
+.velocity-labels-y {
+  position: absolute;
+  top: 0;
+  left: -42px;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 56px;
+  width: 38px;
+  text-align: right;
+}
+
+/* ---- Delta chip ---------------------------------------------------------- */
+.delta-chip {
+  display: inline-block;
+  font-size: 10px;
+  font-family: monospace;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+
+.delta-green {
+  background: #0d2818;
+  color: #3fb950;
+}
+
+.delta-amber {
+  background: #2d1f00;
+  color: #d29922;
+}
+
+.delta-red {
+  background: #2d0a0a;
+  color: #f85149;
+}
+
+/* ---- Role theme picker --------------------------------------------------- */
+.theme-picker {
+  position: relative;
+}
+
+.theme-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 12px 14px;
+  z-index: 150;
+  min-width: 220px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.5);
+}
+
+.theme-presets {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.theme-swatches {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.theme-swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #c9d1d9;
+  cursor: pointer;
+}
+
+.theme-swatch-label {
+  min-width: 80px;
+}
+
+.theme-color-input {
+  width: 28px;
+  height: 20px;
+  border: none;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+  border-radius: 3px;
+}
+
+.theme-swatch-preview {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  border: 1px solid #30363d;
+}
+
 .mc-table td:first-child .swatch {
   margin-right: 6px;
 }

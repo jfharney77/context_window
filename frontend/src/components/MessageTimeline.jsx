@@ -2,7 +2,15 @@ import { useState, useMemo } from 'react'
 import { CATEGORY_META, fmt } from '../shared'
 
 // Vertical list of every message with search + filter controls at the top.
-export default function MessageTimeline({ messages, selected, onSelect, annotations = {}, onAnnotate }) {
+const DELTA_THRESHOLDS = { low: 500, mid: 2000 }
+
+function DeltaChip({ tokens }) {
+  const cls = tokens >= DELTA_THRESHOLDS.mid ? 'delta-red'
+    : tokens >= DELTA_THRESHOLDS.low ? 'delta-amber' : 'delta-green'
+  return <span className={`delta-chip ${cls}`}>+{tokens.toLocaleString()}</span>
+}
+
+export default function MessageTimeline({ messages, selected, onSelect, annotations = {}, onAnnotate, roleTheme }) {
   const [query, setQuery] = useState('')
   const [roleFilter, setRoleFilter] = useState('all')
   const [minTok, setMinTok] = useState('')
@@ -102,13 +110,14 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
           className={`row ${selected?.index === m.index ? 'active' : ''}`}
           onClick={() => onSelect(m)}
         >
-          <span className="swatch" style={{ background: CATEGORY_META[m.category].color }} />
+          <span className="swatch" style={{ background: (roleTheme?.[m.category]) || CATEGORY_META[m.category]?.color }} />
           <span className="row-role">
             #{m.index} {m.role}
             {m.tool_name ? ` · ${m.tool_name}` : ''}
             {m.tool_calls?.length ? ` → ${m.tool_calls.map((t) => t.name).join(', ')}` : ''}
           </span>
           <span className="row-tokens">{fmt(m.tokens)} tok</span>
+          <DeltaChip tokens={m.delta ?? m.tokens} />
           <span className="row-preview">{m.preview}</span>
           {annotations[m.index] && (
             <span className="row-annotation-badge" title={annotations[m.index]}>📝</span>

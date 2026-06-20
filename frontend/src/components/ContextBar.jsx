@@ -2,8 +2,12 @@ import { CATEGORY_META, fmt, segWidth } from '../shared'
 
 // The full-window bar: one block per message (width = token share) plus the
 // trailing free space, with a per-category legend underneath.
-export default function ContextBar({ state, selected, onSelect }) {
+export default function ContextBar({ state, selected, onSelect, roleTheme }) {
   const window_ = state.context_window_tokens ?? 0
+
+  function catColor(cat) {
+    return (roleTheme && roleTheme[cat]) || CATEGORY_META[cat]?.color || '#6b7280'
+  }
 
   return (
     <section className="bar-section">
@@ -23,14 +27,14 @@ export default function ContextBar({ state, selected, onSelect }) {
           <div
             key={m.index}
             className={`seg ${selected?.index === m.index ? 'active' : ''}`}
-            style={{ width: segWidth(m.tokens, window_), background: CATEGORY_META[m.category].color }}
+            style={{ width: segWidth(m.tokens, window_), background: catColor(m.category) }}
             title={`#${m.index} ${m.role}${m.tool_name ? ` (${m.tool_name})` : ''} — ${fmt(m.tokens)} tokens\n${m.preview}`}
             onClick={() => onSelect(m)}
           />
         ))}
         <div
           className="seg free"
-          style={{ width: segWidth(state.free_tokens, window_), background: CATEGORY_META.free.color }}
+          style={{ width: segWidth(state.free_tokens, window_), background: catColor('free') }}
           title={`Free space — ${fmt(state.free_tokens)} tokens`}
         />
       </div>
@@ -41,7 +45,7 @@ export default function ContextBar({ state, selected, onSelect }) {
           if (!total) return null
           return (
             <span key={cat} className="legend-item">
-              <span className="swatch" style={{ background: meta.color }} />
+              <span className="swatch" style={{ background: catColor(cat) }} />
               {meta.label}: {fmt(total)}
             </span>
           )

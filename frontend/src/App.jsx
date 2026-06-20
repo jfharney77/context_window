@@ -8,10 +8,32 @@ import CompactionPreview from './components/CompactionPreview'
 import LiveMonitor from './components/LiveMonitor'
 import DiffView from './components/DiffView'
 import ModelCompare from './components/ModelCompare'
+import TrimToFit from './components/TrimToFit'
+import TokenVelocity from './components/TokenVelocity'
+import RoleThemePicker from './components/RoleThemePicker'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
 const ANNOTATIONS_KEY = 'cv_annotations'
+const THEME_KEY = 'cv_role_theme'
+
+const DEFAULT_THEME = {
+  system: '#8b5cf6', human: '#3b82f6', ai: '#10b981',
+  tool_call: '#f59e0b', tool_result: '#ef4444', other: '#6b7280', free: '#1f2937',
+}
+
+function loadTheme() {
+  try {
+    const raw = localStorage.getItem(THEME_KEY)
+    return raw ? { ...DEFAULT_THEME, ...JSON.parse(raw) } : { ...DEFAULT_THEME }
+  } catch {
+    return { ...DEFAULT_THEME }
+  }
+}
+
+function saveTheme(t) {
+  try { localStorage.setItem(THEME_KEY, JSON.stringify(t)) } catch {}
+}
 
 // Price per 1 000 input tokens (USD). First substring match wins.
 const PRICE_TABLE = [
@@ -101,6 +123,8 @@ export default function App() {
   const [annotations, setAnnotations] = useState(loadAnnotations)
   const [editingAnnotation, setEditingAnnotation] = useState(null) // message index
   const [annotationDraft, setAnnotationDraft] = useState('')
+  // Role colour theme
+  const [roleTheme, setRoleTheme] = useState(loadTheme)
   const inputRef = useRef(null)
   const fileRef = useRef(null)
 
@@ -437,6 +461,11 @@ export default function App() {
   }, [state?.used_tokens, state?.model])
 
   // Annotation helpers.
+  function applyTheme(t) {
+    setRoleTheme(t)
+    saveTheme(t)
+  }
+
   const saveAnnotation = useCallback((idx, text) => {
     setAnnotations((prev) => {
       const next = { ...prev }
@@ -676,6 +705,7 @@ export default function App() {
                 >
                   {showTopMessages ? '🏆 Hide top messages' : '🏆 Top messages'}
                 </button>
+                <RoleThemePicker theme={roleTheme} onChange={applyTheme} />
               </section>
 
               {showTopMessages && top5Messages.length > 0 && (
@@ -723,9 +753,13 @@ export default function App() {
                 </label>
               </div>
 
-              <ContextBar state={state} selected={selected} onSelect={select} />
+              <TokenVelocity messages={state.messages} windowTokens={window_} />
+
+              <ContextBar state={state} selected={selected} onSelect={select} roleTheme={roleTheme} />
 
               <CompactionPreview preview={preview} />
+
+              <TrimToFit state={state} />
 
               <CompactionPanel
                 state={state}
@@ -746,6 +780,7 @@ export default function App() {
                   setEditingAnnotation(idx)
                   setAnnotationDraft(annotations[idx] || '')
                 }}
+                roleTheme={roleTheme}
               />
 
               {editingAnnotation !== null && (

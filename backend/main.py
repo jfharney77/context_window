@@ -196,6 +196,17 @@ _messages: list[dict] = []
 # Tokenizer resolved for the currently-loaded state's model.
 _tok: "Tokenizer" = _fallback_tokenizer("")
 
+# Incremental diff loading: cache of {message_content_hash -> tokenized_entry}
+# so unchanged messages are never re-tokenized on reload.
+_MSG_CACHE: dict[str, dict] = {}
+_MSG_CACHE_MAX = 4096
+
+
+def _msg_hash(msg: dict, tok_name: str) -> str:
+    """Stable cache key for a single message + tokenizer pair."""
+    raw = json.dumps(msg, sort_keys=True, ensure_ascii=False)
+    return f"{tok_name}:{hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()}"
+
 # Per-session bookkeeping for the live file-watch stream. Keyed by the opaque
 # session id each browser tab generates, so multiple tabs can watch the same (or
 # different) state.json without stepping on each other's sequence counters. This
@@ -350,9 +361,26 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
     running = 0
 
     for i, msg in enumerate(raw["messages"]):
-        text = message_text(msg)
-        n = count_tokens(text, tok)
-        cat = categorize(msg)
+        h = _msg_hash(msg, tok.name)
+        cached = _MSG_CACHE.get(h)
+        if cached is not None:
+            # Reuse cached tokenization; only update positional fields.
+            text = cached["text"]
+            n = cached["tokens"]
+            cat = cached["category"]
+        else:
+            text = message_text(msg)
+            n = count_tokens(text, tok)
+            cat = categorize(msg)
+            entry_cached = {
+                "tokens": n, "category": cat, "text": text,
+                "preview": text[:200], "char_count": len(text),
+            }
+            if len(_MSG_CACHE) >= _MSG_CACHE_MAX:
+                evict = list(_MSG_CACHE)[: _MSG_CACHE_MAX // 4]
+                for k in evict:
+                    del _MSG_CACHE[k]
+            _MSG_CACHE[h] = entry_cached
         totals[cat] = totals.get(cat, 0) + n
         entry = {
             "index": i,
@@ -362,6 +390,7 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
             "tool_calls": msg.get("tool_calls"),
             "tokens": n,
             "start": running,
+            "delta": n,  # tokens this message adds (for delta chip in UI)
             "preview": text[:200],
             "char_count": len(text),
         }
@@ -522,6 +551,7 @@ def load_state(req: LoadRequest):
         raw = json.loads(path.read_text())
     except json.JSONDecodeError as e:
         raise HTTPException(400, f"Invalid JSON: {e}")
+    raw["_loaded_path"] = str(path)
     return _ingest_state(raw)
 
 
@@ -573,6 +603,7 @@ async def load_stream(path: str):
         except json.JSONDecodeError as e:
             yield _sse({"type": "error", "detail": f"Invalid JSON: {e}"})
             return
+        raw["_loaded_path"] = str(target)
         try:
             for event in _build_summary_streaming(raw):
                 yield _sse(event)
@@ -777,6 +808,80 @@ def compaction_preview(req: CompactRequest):
         # are no candidates), 0 when already under.
         "recommended_drop_count": 0 if not triggered else recommended_count,
         "plan": plan,
+    }
+
+
+class TrimToFitRequest(BaseModel):
+    target_tokens: int
+
+
+@app.post("/api/trim_to_fit")
+def trim_to_fit(req: TrimToFitRequest):
+    """Compute the minimal set of oldest non-system messages to remove so that
+    total token usage falls at or below ``target_tokens``.
+
+    Returns the list of message indexes to remove (``remove_indexes``), the
+    projected token count after removal (``tokens_after``), and a trimmed copy
+    of the full messages list (``trimmed_messages``) so the UI can highlight
+    the candidates. Also writes the trimmed state to ``state_trimmed.json``
+    alongside the originally loaded file when the state was loaded by path.
+    """
+    if not _messages:
+        raise HTTPException(400, "No state loaded")
+
+    used = sum(m["tokens"] for m in _messages)
+    if used <= req.target_tokens:
+        return {
+            "already_fits": True,
+            "used_tokens": used,
+            "target_tokens": req.target_tokens,
+            "remove_indexes": [],
+            "tokens_after": used,
+            "trimmed_messages": [m["index"] for m in _messages],
+        }
+
+    # Greedily remove oldest non-system messages until we fit.
+    remove_indexes = []
+    freed = 0
+    for m in _messages:
+        if m.get("category") == "system":
+            continue
+        remove_indexes.append(m["index"])
+        freed += m["tokens"]
+        if used - freed <= req.target_tokens:
+            break
+
+    tokens_after = used - freed
+    kept = [m for m in _messages if m["index"] not in set(remove_indexes)]
+
+    # Attempt to write state_trimmed.json next to the loaded file.
+    trimmed_path = None
+    loaded_path = _state.get("_loaded_path")
+    if loaded_path:
+        try:
+            p = Path(loaded_path)
+            trimmed_raw = {**_state}
+            trimmed_raw.pop("_loaded_path", None)
+            keep_raw_msgs = [
+                _state["messages"][m["index"]] for m in kept
+            ]
+            trimmed_raw["messages"] = keep_raw_msgs
+            out = p.parent / "state_trimmed.json"
+            out.write_text(json.dumps(trimmed_raw, ensure_ascii=False, indent=2))
+            trimmed_path = str(out)
+        except Exception:
+            pass
+
+    return {
+        "already_fits": False,
+        "used_tokens": used,
+        "target_tokens": req.target_tokens,
+        "remove_indexes": remove_indexes,
+        "remove_count": len(remove_indexes),
+        "tokens_after": tokens_after,
+        "pct_after": round(100 * tokens_after / _state.get("context_window_tokens", 128_000), 2),
+        "trimmed_path": trimmed_path,
+        "trimmed_messages": [m["index"] for m in kept],
     }
 
 
