@@ -156,8 +156,9 @@ export default function RetryPlanner({ state, pricePerKTok, onSelectMsg }) {
                             )}
                             {shown.lossy && <span className="retry-lossy-tag">lossy</span>}
                           </div>
-                          <pre className="retry-sample-text">{shown.sample}
-                            {shown.sample.length >= 200 ? ' …' : ''}</pre>
+                          <pre className="retry-sample-text">
+                            {shown.sample + (shown.sample.length >= 200 ? ' …' : '')}
+                          </pre>
                         </div>
                       )}
                     </li>

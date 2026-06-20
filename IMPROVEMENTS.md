@@ -753,3 +753,78 @@ a prompt, a diff) without manually selecting the `<pre>` content.
   change). `npm`/`vite build` and `pytest` could not be executed in this session
   because the sandbox denied those invocations, but the change is isolated to the
   two files above and follows existing component/CSS conventions.
+
+## [New capability] Message retry planner — suggest cheaper rewrites of high-token messages
+
+Adds a panel (and `/api/retry_planner` endpoint) that finds the heaviest
+messages in the loaded run and proposes **cheaper mechanical rewrites** of each,
+with *real* token savings counted by the loaded model's tokenizer — no LLM call.
+The intent: before a verbose tool result fills the window, see which messages
+are bloated by representation (pretty JSON, embedded blobs, repeated lines,
+whitespace) and how many tokens a rewrite or re-run would reclaim.
+
+### What changed (`backend/main.py`)
+
+- Five rewrite strategies, each a pure `text -> str | None` function (None when
+  it doesn't apply or wouldn't help):
+  - `compact-json` — minify pretty-printed JSON (`separators=(",",":")`).
+  - `strip-blobs` — replace `data:…;base64,…` URIs and long opaque base64 runs
+    with a short marker.
+  - `dedupe-lines` — drop consecutive duplicate lines (repetitive logs).
+  - `collapse-whitespace` — trim trailing spaces, collapse blank-line / space runs.
+  - `truncate-middle` — **lossy** head+tail keep with an elision marker
+    (explicitly flagged `lossy: true` so the UI can warn).
+- `_suggest_rewrites(text, tok, before)` applies each strategy, **re-tokenizes**
+  every variant with the loaded model's tokenizer (via the cached `count_tokens`),
+  keeps only those that actually shrink the count, and adds a synthetic
+  `combined` suggestion that chains all applicable strategies for the max
+  realistic saving. Returns the per-message suggestion list plus the single
+  `best`.
+- `POST /api/retry_planner` (`RetryPlannerRequest`: `top_n=10`, `min_tokens=150`)
+  walks the heaviest messages at/above `min_tokens` (most expensive first),
+  aggregates the best-per-message saving into a projected window usage, and
+  returns it alongside the per-message breakdown. Mirrors the shape/contract of
+  the other analysis endpoints (`/api/trim_to_fit`, `/api/compaction_preview`):
+  400 when no state is loaded, tokenizer name + `approximate` flag echoed back.
+
+### What changed (`frontend/src/components/RetryPlanner.jsx`, `App.jsx`, `styles.css`)
+
+- New `RetryPlanner` component rendered on the Analyzer tab between `TrimToFit`
+  and `ToolCallGraph`. "Plan cheaper rewrites" calls the endpoint and shows:
+  the aggregate reclaimable tokens (+ a `$` estimate reusing App's `pricePerKTok`
+  table when the model's input price is known), then one row per rewritable
+  message with its category dot, a clickable `#index` that jumps to the message
+  (same `select` wiring as `ToolCallGraph`), and a chip per strategy showing the
+  `−%` saving. The best chip is highlighted green; lossy chips carry a "lossy"
+  tag. Clicking a chip expands a before→after token line and a sample of the
+  rewritten text.
+- CSS appended under a `Message retry planner` banner, matching the existing
+  `.trim-section` card / chip visual language (GitHub-dark palette).
+
+### Tests (`backend/test_main.py`)
+
+- Added 5 tests: no-state 400; pretty-JSON minification produces a real
+  `compact-json` saving and the aggregate/projected math is consistent;
+  repeated-line dedupe is offered; an already-compact short message yields no
+  suggestions; and a high `min_tokens` floor excludes everything
+  (`analyzed_count == 0`). They follow the existing TestClient conventions.
+
+### Scope / what remains
+
+- Rewrites are **mechanical only** (representation, not meaning) by design — no
+  model-summarization of prose. A natural follow-up would be an optional
+  LLM-backed "summarize this tool result to N tokens" strategy behind a flag.
+- The planner reports savings; it does not mutate the loaded state or write a
+  rewritten `state.json` (unlike `trim_to_fit`). Applying a rewrite is left to
+  the user re-running the agent — the panel is a planning aid.
+- `collapse-whitespace` can flatten code indentation; it's offered as an
+  inspectable suggestion, never auto-applied.
+
+### Verification note
+
+`pytest` / `python` could not be executed in this session — every Python
+invocation was denied by the sandbox/permission mode (same limitation noted in
+earlier entries). The change is additive and isolated to the files above and
+follows the established endpoint/component/test conventions; the new tests should
+be run with `cd backend && .venv/bin/python -m pytest -q` once the environment
+permits.
