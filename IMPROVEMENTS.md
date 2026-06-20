@@ -723,3 +723,33 @@ denied the `npm`/`pytest` invocations; the changes are isolated to the two
 frontend files above and follow the existing component/CSS conventions.
 
 
+
+## [Dev ergo] "Copy message text" button
+
+Added a one-click **📋 Copy text** button to the message drill-down panel so the
+selected message's raw text can be grabbed for pasting elsewhere (a bug report,
+a prompt, a diff) without manually selecting the `<pre>` content.
+
+### What changed (`frontend/src/components/MessageDetail.jsx`)
+
+- New `copyText()` helper writes to the clipboard via `navigator.clipboard`,
+  falling back to a hidden-`textarea` + `document.execCommand('copy')` path for
+  non-secure contexts (plain-http localhost) where the Clipboard API is absent.
+- New `CopyButton` component shows transient feedback: **📋 Copy text** →
+  **✓ Copied!** (or **✗ Failed**), reverting after 1.5s.
+- The button sits in the existing Text/Tokens toggle row and copies
+  `detail.text` — the same text rendered in the Text view. Because `App.jsx`
+  passes redacted `detail.text` into `MessageDetail`, the copy honors the active
+  redactor (you copy what you see).
+
+### What changed (`frontend/src/styles.css`)
+
+- `.copy-btn` styled to match the toggle buttons, pushed to the right of the row
+  with `margin-left: auto`.
+
+### Scope / not done
+
+- Backend untouched; the existing pytest suite is unaffected (frontend-only
+  change). `npm`/`vite build` and `pytest` could not be executed in this session
+  because the sandbox denied those invocations, but the change is isolated to the
+  two files above and follows existing component/CSS conventions.

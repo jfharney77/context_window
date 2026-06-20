@@ -535,6 +535,17 @@ h2 {
   border-color: #1f6feb;
 }
 
+/* Copy-message-text button sits to the right of the Text/Tokens toggle. */
+.copy-btn {
+  margin-left: auto;
+  background: #21262d;
+  border: 1px solid #30363d;
+}
+
+.copy-btn:hover {
+  border-color: #1f6feb;
+}
+
 .content {
   white-space: pre-wrap;
   word-break: break-word;
