@@ -18,7 +18,7 @@ function heatColor(fraction) {
   return `rgba(${r},${g},${b},${(0.08 + f * 0.30).toFixed(2)})`
 }
 
-export default function MessageTimeline({ messages, selected, onSelect, annotations = {}, onAnnotate, roleTheme, replayStep = null }) {
+export default function MessageTimeline({ messages, selected, onSelect, annotations = {}, onAnnotate, roleTheme, replayStep = null, bookmarks = new Set(), onBookmark }) {
   const replayRowRef = useRef(null)
 
   useEffect(() => {
@@ -136,11 +136,13 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
   // tool-call groups stay visually identical.
   function renderRow(m, { child = false } = {}) {
     const isReplayCurrent = replayStep !== null && m.index === replayStep
+    const isBookmarked = bookmarks.has(m.index)
     return (
       <div
         key={m.index}
+        id={`msg-${m.index}`}
         ref={isReplayCurrent ? replayRowRef : null}
-        className={`row ${child ? 'row-tool-child ' : ''}${selected?.index === m.index ? 'active' : ''}${isReplayCurrent ? ' replay-current' : ''}`}
+        className={`row ${child ? 'row-tool-child ' : ''}${selected?.index === m.index ? 'active' : ''}${isReplayCurrent ? ' replay-current' : ''}${isBookmarked ? ' row-bookmarked' : ''}`}
         style={{ background: heatColor(m.tokens / maxTokens) }}
         onClick={() => onSelect(m)}
       >
@@ -155,6 +157,16 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
         <span className="row-preview">{m.preview}</span>
         {annotations[m.index] && (
           <span className="row-annotation-badge" title={annotations[m.index]}>📝</span>
+        )}
+        {onBookmark && (
+          <button
+            type="button"
+            className={`row-bookmark-btn${isBookmarked ? ' row-bookmark-active' : ''}`}
+            title={isBookmarked ? 'Remove bookmark' : 'Bookmark this message'}
+            onClick={(e) => { e.stopPropagation(); onBookmark(m.index) }}
+          >
+            🔖
+          </button>
         )}
         {onAnnotate && (
           <button

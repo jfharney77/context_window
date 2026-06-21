@@ -21,11 +21,13 @@ import RetryPlanner from './components/RetryPlanner'
 import RangeCompare from './components/RangeCompare'
 import TokenDensityHeatmap from './components/TokenDensityHeatmap'
 import ExportImage from './components/ExportImage'
+import BookmarkPanel from './components/BookmarkPanel'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
 const ANNOTATIONS_KEY = 'cv_annotations'
 const THEME_KEY = 'cv_role_theme'
+const BOOKMARKS_KEY = 'cv_bookmarks'
 
 // Color the "Used (X%)" readout by how full the context window is: comfortable
 // (green) under 75%, getting tight (amber) at 75–90%, and near-overflow (red)
@@ -116,6 +118,20 @@ function saveAnnotations(obj) {
   } catch {}
 }
 
+function loadBookmarks() {
+  try {
+    const raw = localStorage.getItem(BOOKMARKS_KEY)
+    const arr = raw ? JSON.parse(raw) : []
+    return new Set(Array.isArray(arr) ? arr : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function saveBookmarks(set) {
+  try { localStorage.setItem(BOOKMARKS_KEY, JSON.stringify([...set])) } catch {}
+}
+
 function loadRecents() {
   try {
     const raw = localStorage.getItem(RECENTS_KEY)
@@ -151,6 +167,8 @@ export default function App() {
   const [showCost, setShowCost] = useState(true)
   // Top-5 most expensive messages sidebar
   const [showTopMessages, setShowTopMessages] = useState(false)
+  // Bookmarks — pinned message indices for quick jump navigation.
+  const [bookmarks, setBookmarks] = useState(loadBookmarks)
   // Annotation layer
   const [annotations, setAnnotations] = useState(loadAnnotations)
   const [editingAnnotation, setEditingAnnotation] = useState(null) // message index
@@ -200,14 +218,20 @@ export default function App() {
 
   // Left/Right arrows step the drill-down selection through the context-bar
   // segments without clicking. Only active on the Analyzer tab with a loaded
-  // state, and ignored while typing in a form field.
+  // state, and ignored while typing in a form field. B toggles bookmark on the
+  // currently selected message.
   useEffect(() => {
     if (tab !== 'analyzer' || !state?.messages?.length) return
     function onArrow(e) {
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-      if (e.metaKey || e.ctrlKey || e.altKey) return
       const tag = e.target?.tagName
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
+      if (e.key === 'b' || e.key === 'B') {
+        if (e.metaKey || e.ctrlKey || e.altKey) return
+        if (selected) { e.preventDefault(); toggleBookmark(selected.index) }
+        return
+      }
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
       const msgs = state.messages
       const cur = selected ? msgs.findIndex((m) => m.index === selected.index) : -1
       let next
@@ -223,7 +247,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onArrow)
     return () => window.removeEventListener('keydown', onArrow)
-  }, [tab, state, selected])
+  }, [tab, state, selected, bookmarks])
 
   // Keep the compaction preview in sync with the loaded state and the
   // keep-last-N / threshold controls. Only runs once a load has fully committed
@@ -275,6 +299,8 @@ export default function App() {
     setDetail(null)
     setShowTokens(false)
     setLoadProgress(null)
+    setBookmarks(new Set())
+    saveBookmarks(new Set())
   }
 
   function applyLoaded(data) {
@@ -641,6 +667,24 @@ export default function App() {
       return next
     })
   }, [])
+
+  function toggleBookmark(idx) {
+    setBookmarks((prev) => {
+      const next = new Set(prev)
+      if (next.has(idx)) {
+        next.delete(idx)
+      } else {
+        next.add(idx)
+      }
+      saveBookmarks(next)
+      return next
+    })
+  }
+
+  function clearBookmarks() {
+    setBookmarks(new Set())
+    saveBookmarks(new Set())
+  }
 
   const displayState = replayActive && replayState ? replayState : state
 
@@ -1078,6 +1122,14 @@ export default function App() {
                 onSimulate={runCompaction}
               />
 
+              <BookmarkPanel
+                messages={displayMessages}
+                bookmarks={bookmarks}
+                onSelect={select}
+                onToggle={toggleBookmark}
+                onClear={clearBookmarks}
+              />
+
               <MessageTimeline
                 messages={displayMessages}
                 selected={selected}
@@ -1089,6 +1141,8 @@ export default function App() {
                 }}
                 roleTheme={roleTheme}
                 replayStep={replayActive ? replayStep : null}
+                bookmarks={bookmarks}
+                onBookmark={toggleBookmark}
               />
 
               {editingAnnotation !== null && (

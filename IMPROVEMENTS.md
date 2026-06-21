@@ -1,3 +1,51 @@
+# Improvements
+
+---
+
+## [Polish] Per-message bookmarks
+
+### Summary
+
+Users analyzing long conversations now have a fast way to pin specific messages
+of interest and jump back to them without re-scrolling.
+
+### What was added
+
+**`frontend/src/components/BookmarkPanel.jsx`** — a new inline panel that
+appears above the Messages timeline whenever at least one message is bookmarked.
+Each entry shows the message index, role, token count, and a content preview.
+Clicking an entry both selects the message (loading its full detail) and
+`scrollIntoView`s its row in the timeline. An × button removes individual
+bookmarks; "Clear all" wipes them all.
+
+**`MessageTimeline.jsx`** changes:
+- Each message row now has `id="msg-{index}"` so the panel can scroll to it.
+- A 🔖 bookmark button appears on hover (stays visible when active, grayed when
+  not). Active bookmarks also add an amber left-border accent to the row via the
+  `row-bookmarked` CSS class.
+- Accepts `bookmarks` (Set) and `onBookmark` props from App.
+
+**`App.jsx`** changes:
+- `BOOKMARKS_KEY = 'cv_bookmarks'` with `loadBookmarks()` / `saveBookmarks()`
+  using `localStorage`.
+- `bookmarks` state (a `Set<number>`) + `toggleBookmark(idx)` / `clearBookmarks()`.
+- Bookmarks are cleared automatically when a new file is loaded (`beginLoad`).
+- **Keyboard shortcut** `B` toggles the bookmark on the currently selected
+  message, alongside the existing `←/→` navigation shortcuts.
+- `BookmarkPanel` and the updated `MessageTimeline` are wired in with the new props.
+
+**`styles.css`** — new `.bookmark-*` and `.row-bookmarked` / `.row-bookmark-btn`
+rules follow the project's existing surface/border/text CSS-variable palette.
+
+### Limitations / future work
+- Bookmarks are cleared on every new file load (no cross-file persistence). A
+  future enhancement could key them by file path, similar to how annotations
+  are persisted to a sidecar file.
+- The panel renders inline above the timeline; a floating/sticky sidebar
+  implementation would require a wider layout (> 1100 px) to avoid overlap.
+
+---
+
 # Improvements: state.json schema validation + tests
 
 ## Summary
