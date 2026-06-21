@@ -872,3 +872,80 @@ def test_range_compare_category_delta(client, tmp_path):
     # delta_by_category spans the union of both ranges' categories.
     assert set(body["delta_by_category"]) == {"system", "human"}
     assert body["delta_by_category"]["system"] == -body["a"]["token_sum"]
+
+
+# --- multi-session isolation ----------------------------------------------
+
+def _state_with(model, n_words):
+    return {"model": model,
+            "messages": [{"role": "human", "content": "word " * n_words}]}
+
+
+def test_two_sessions_do_not_clobber(client, tmp_path):
+    """Loading different files under two session ids keeps each drill-down isolated."""
+    fa = tmp_path / "a.json"
+    fb = tmp_path / "b.json"
+    fa.write_text(json.dumps(_state_with("gpt-4o", 10)))
+    fb.write_text(json.dumps(_state_with("gpt-4o", 200)))
+
+    ra = client.post("/api/load", json={"path": str(fa)},
+                     headers={"X-Session-Id": "sess-a"})
+    rb = client.post("/api/load", json={"path": str(fb)},
+                     headers={"X-Session-Id": "sess-b"})
+    assert ra.status_code == 200 and rb.status_code == 200
+    used_a = ra.json()["used_tokens"]
+    used_b = rb.json()["used_tokens"]
+    assert used_b > used_a  # b is the bigger conversation
+
+    # Each session's CSV export reflects its own loaded state, not the last load.
+    ca = client.get("/api/export_csv", headers={"X-Session-Id": "sess-a"})
+    cb = client.get("/api/export_csv", headers={"X-Session-Id": "sess-b"})
+    assert str(used_a) in ca.text
+    assert str(used_b) in cb.text
+    assert ca.text != cb.text
+
+
+def test_default_session_used_without_header(client, tmp_path):
+    """Header-less requests share the single default session (legacy behaviour)."""
+    load(client, tmp_path, _state_with("gpt-4o", 5))
+    h = client.get("/api/health").json()
+    assert h["session_id"] == "default"
+    assert h["state_loaded"] is True
+
+
+def test_create_list_delete_session(client, tmp_path):
+    sid = client.post("/api/session").json()["session_id"]
+    assert sid and sid != "default"
+    # The new session shows up in the listing.
+    listing = client.get("/api/sessions").json()
+    assert any(s["session_id"] == sid for s in listing["sessions"])
+    # Load into it, then delete it.
+    load_resp = client.post(
+        "/api/load",
+        json={"path": write_state(tmp_path, _state_with("gpt-4o", 3))},
+        headers={"X-Session-Id": sid},
+    )
+    assert load_resp.status_code == 200
+    d = client.delete(f"/api/session/{sid}")
+    assert d.json()["deleted"] is True
+    # A drill-down against the now-deleted (auto-recreated, empty) session 400s.
+    r = client.get("/api/export_csv", headers={"X-Session-Id": sid})
+    assert r.status_code == 400
+
+
+def test_default_session_cannot_be_deleted_only_cleared(client, tmp_path):
+    load(client, tmp_path, _state_with("gpt-4o", 5))
+    d = client.delete("/api/session/default")
+    assert d.json() == {"deleted": False, "cleared": True, "session_id": "default"}
+    # After clearing, the default session has no state.
+    assert client.get("/api/health").json()["state_loaded"] is False
+
+
+def test_session_via_query_param_for_streaming(client, tmp_path):
+    """load_stream takes the session as a query param (EventSource can't set headers)."""
+    p = write_state(tmp_path, _state_with("gpt-4o", 8))
+    r = client.get("/api/load_stream", params={"path": p, "session": "stream-sess"})
+    assert r.status_code == 200
+    # Drill-down under the same session id sees the streamed state.
+    h = client.get("/api/health", headers={"X-Session-Id": "stream-sess"}).json()
+    assert h["state_loaded"] is True

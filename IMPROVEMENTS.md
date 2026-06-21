@@ -1534,3 +1534,79 @@ the existing gradient legend bar.
   work better for very short messages.
 - Build not run here (sandbox blocked `vite build`); changes follow the existing
   component/CSS conventions and introduce no new dependencies.
+
+---
+
+# [Robustness] Multi-file session management
+
+Multiple browser tabs (or users) can now visualize different state files at the
+same time without clobbering each other. Previously the backend held one global
+singleton (`_state` / `_messages` / `_tok`); a second `/api/load` overwrote the
+first tab's loaded conversation, so its drill-downs (message detail, compaction,
+CSV/markdown export, replay, range compare, retry planner) silently showed the
+wrong run.
+
+## What changed
+
+### Backend (`backend/main.py`)
+
+- Replaced the three module-level state globals with a `Session` dataclass
+  (`id`, `state`, `messages`, `tok`, `created_at`, `last_active`) held in a
+  `_SESSIONS` dict keyed by an opaque session id. Each client gets an isolated
+  copy of exactly the trio the drill-down endpoints read.
+- `get_session` FastAPI dependency resolves the session from the
+  **`X-Session-Id`** request header, falling back to a **`session`** query param
+  (for EventSource/WebSocket, which cannot set custom headers), and finally to a
+  literal `"default"` session. Header-less callers therefore behave exactly as
+  before — the single-client path is unchanged.
+- Unknown ids are created on demand, so a freshly-minted client UUID just works
+  on its first request (no registration round-trip required).
+- Session lifecycle endpoints:
+    - `POST /api/session` — mint a server-issued UUID session.
+    - `GET  /api/sessions` — list active sessions with lightweight metadata
+      (model, message count, idle time; no message bodies).
+    - `DELETE /api/session/{sid}` — drop a session (frees its memory); the
+      `default` session is cleared-in-place rather than deleted so the
+      header-less path always exists.
+- Memory is bounded: `_evict_idle_sessions` drops sessions idle past
+  `SESSION_TTL_SECONDS` (default 2h) and enforces an LRU cap of `SESSION_MAX`
+  (default 64). The default session is exempt from both.
+- Every stateful endpoint now takes `session: Session = Depends(get_session)`:
+  `load`, `load_content`, `load_stream`, `compact`, `compaction_preview`,
+  `trim_to_fit`, `retry_planner`, `message/{i}`, `range_compare`,
+  `export_markdown`, `export_csv`, `replay/{step}`, `health`. Stateless
+  endpoints that already operate on supplied paths/content (`diff`,
+  `branch_compare`, `compare_models`, `sibling_runs`) are unchanged.
+- The live file-watch streams (`/api/watch/*`) keep their own separate
+  `_watch_sessions` seq bookkeeping and use the pure `_build_summary`, so they
+  never touched the singleton and need no change.
+
+### Frontend
+
+- New `frontend/src/session.js`: mints one id per tab (stored in
+  `sessionStorage`, so each tab is distinct and it survives an in-tab reload),
+  and installs a one-time `window.fetch` patch that attaches the
+  `X-Session-Id` header to every `/api/` request — no need to touch the dozens
+  of scattered `fetch` call sites.
+- `main.jsx` calls `installSessionFetch()` at startup.
+- `App.jsx` wraps the `/api/load_stream` EventSource URL with `withSession(...)`
+  so the streaming loader commits to the right session (EventSource cannot send
+  the header).
+
+## Tests
+
+Added `backend/test_main.py` cases: two sessions loading different files keep
+isolated drill-downs (CSV export differs per session); the header-less default
+session still works; create/list/delete lifecycle; default session is
+cleared-not-deleted; and the `session` query param routes streaming loads.
+
+## What remains
+
+- Tests/compile could not be executed in this sandbox (python/pytest blocked
+  here); changes were reviewed by hand and follow existing conventions.
+- The frontend uses one session per tab but has no UI to *switch between* or
+  *list* sessions — `GET /api/sessions` is wired backend-side for a future
+  session-picker/manager panel.
+- Idle eviction is lazy (checked on session creation), not a background sweep;
+  fine for this single-process dev tool but a long-lived deployment might want a
+  periodic task.

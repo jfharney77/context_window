@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import { fmt } from './shared'
+import { withSession } from './session.js'
 import ContextBar from './components/ContextBar'
 import MessageTimeline from './components/MessageTimeline'
 import MessageDetail from './components/MessageDetail'
@@ -310,7 +311,7 @@ export default function App() {
     beginLoad()
     let partial = null
     let done = false // set on complete/error so onerror knows not to re-load
-    const es = new EventSource(`/api/load_stream?path=${encodeURIComponent(p)}`)
+    const es = new EventSource(withSession(`/api/load_stream?path=${encodeURIComponent(p)}`))
 
     es.onmessage = (e) => {
       let ev
@@ -847,7 +848,7 @@ export default function App() {
                 </button>
                 <a
                   className="ghost export-btn"
-                  href="/api/export_csv"
+                  href={withSession('/api/export_csv')}
                   download
                   title="Download message stats as CSV"
                 >

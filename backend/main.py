@@ -12,7 +12,8 @@ import logging
 import os
 import re
 import time
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -275,11 +276,93 @@ def _validate_path(raw: str) -> Path:
     raise HTTPException(403, f"Path not within allowed directories")
 
 
-# Last loaded state, kept in memory for drill-down requests.
-_state: dict = {}
-_messages: list[dict] = []
-# Tokenizer resolved for the currently-loaded state's model.
+# Module-level default tokenizer, used only as the fallback default argument of
+# `tokenize`/`count_tokens` when no session-resolved tokenizer is passed. Real
+# loads always carry their own tokenizer on the owning Session (below).
 _tok: "Tokenizer" = _fallback_tokenizer("")
+
+
+# --- Multi-session state ------------------------------------------------------
+# Each client (browser tab or user) owns an isolated Session keyed by an opaque
+# id, so two tabs loading different state.json files no longer clobber a shared
+# singleton. The id arrives as the ``X-Session-Id`` header (regular requests) or
+# a ``session`` query param (EventSource/WebSocket, which can't set headers); a
+# header-less caller falls back to the literal "default" session, preserving the
+# pre-session single-client behaviour exactly.
+DEFAULT_SESSION_ID = "default"
+# Cap and idle-TTL bound memory: a server left running shouldn't accumulate a
+# session per tab forever. The default session is never evicted.
+_SESSION_MAX = int(os.environ.get("SESSION_MAX", "64"))
+_SESSION_TTL = float(os.environ.get("SESSION_TTL_SECONDS", str(2 * 3600)))
+
+
+@dataclass
+class Session:
+    """One client's loaded state, isolated from every other session.
+
+    Holds exactly the trio the drill-down endpoints used to read from module
+    globals — the parsed ``state``, the tokenized ``messages`` (with per-message
+    ``text`` for drill-down), and the ``tok`` resolved for the state's model.
+    """
+    id: str
+    state: dict = field(default_factory=dict)
+    messages: list = field(default_factory=list)
+    tok: "Tokenizer" = field(default_factory=lambda: _fallback_tokenizer(""))
+    created_at: float = field(default_factory=time.time)
+    last_active: float = field(default_factory=time.time)
+
+
+_SESSIONS: dict[str, Session] = {DEFAULT_SESSION_ID: Session(id=DEFAULT_SESSION_ID)}
+
+
+def _evict_idle_sessions(now: float) -> None:
+    """Drop sessions idle past the TTL, then enforce the count cap (LRU).
+
+    The default session is exempt from both so the header-less single-client
+    path is always available.
+    """
+    for sid, sess in list(_SESSIONS.items()):
+        if sid != DEFAULT_SESSION_ID and now - sess.last_active > _SESSION_TTL:
+            del _SESSIONS[sid]
+    if len(_SESSIONS) > _SESSION_MAX:
+        evictable = sorted(
+            (s for s in _SESSIONS.values() if s.id != DEFAULT_SESSION_ID),
+            key=lambda s: s.last_active,
+        )
+        for s in evictable[: len(_SESSIONS) - _SESSION_MAX]:
+            _SESSIONS.pop(s.id, None)
+
+
+def _resolve_session(sid: str | None, create: bool = True) -> Session:
+    """Look up (or lazily create) the Session for ``sid`` and mark it active.
+
+    An unknown id is created on demand when ``create`` is set, so a freshly
+    minted client UUID just works on its first request without a separate
+    registration round-trip.
+    """
+    sid = (sid or "").strip() or DEFAULT_SESSION_ID
+    now = time.time()
+    sess = _SESSIONS.get(sid)
+    if sess is None:
+        if not create:
+            raise HTTPException(404, f"Unknown session: {sid}")
+        _evict_idle_sessions(now)
+        sess = Session(id=sid)
+        _SESSIONS[sid] = sess
+    sess.last_active = now
+    return sess
+
+
+def get_session(
+    x_session_id: str | None = Header(None, alias="X-Session-Id"),
+    session: str | None = None,
+) -> Session:
+    """FastAPI dependency: resolve the caller's Session from header or query.
+
+    Header (``X-Session-Id``) wins; the ``session`` query param is the fallback
+    EventSource/WebSocket clients use since they can't set custom headers.
+    """
+    return _resolve_session(x_session_id or session)
 
 # Incremental diff loading: cache of {message_content_hash -> tokenized_entry}
 # so unchanged messages are never re-tokenized on reload.
@@ -506,7 +589,7 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
 _STREAM_BATCH = 50
 
 
-def _build_summary_streaming(raw):
+def _build_summary_streaming(raw, session: "Session"):
     """Generator form of `_build_summary` for progressive loading.
 
     Validates the whole file up front (same contract as `_build_summary`, so a
@@ -524,7 +607,6 @@ def _build_summary_streaming(raw):
       returns; emitted only after the singleton state is committed so the
       drill-down endpoints work immediately afterwards.
     """
-    global _state, _messages, _tok
     if not isinstance(raw, dict):
         raise HTTPException(400, f"state.json must be a JSON object, got {type(raw).__name__}")
     if "messages" not in raw:
@@ -596,40 +678,100 @@ def _build_summary_streaming(raw):
         "tokenizer_approximate": tok.approximate,
         "messages": summaries,
     }
-    # Commit to the singleton state (like `_ingest_state`) only after a clean
-    # pass, so per-token drill-down works on the just-streamed conversation.
-    _state, _messages, _tok = raw, full_messages, tok
+    # Commit to the session (like `_ingest_state`) only after a clean pass, so
+    # per-token drill-down works on the just-streamed conversation.
+    session.state, session.messages, session.tok = raw, full_messages, tok
     yield {"type": "complete", **summary}
 
 
-def _ingest_state(raw) -> dict:
+def _ingest_state(raw, session: "Session") -> dict:
     """Validate, tokenize, and store a parsed state.json, returning the summary.
 
     Shared by the path-based (`/api/load`) and content-based (`/api/load_content`,
     used by the browser file upload) entry points so both behave identically.
-    Thin wrapper over `_build_summary` that commits the result to the singleton
-    state the drill-down endpoints read.
+    Thin wrapper over `_build_summary` that commits the result to ``session`` —
+    the per-client state the drill-down endpoints read.
     """
-    global _state, _messages, _tok
     summary, full_messages, tok = _build_summary(raw)
-    _state, _messages, _tok = raw, full_messages, tok
+    session.state, session.messages, session.tok = raw, full_messages, tok
     return summary
 
 
 @app.get("/api/health")
-def health():
-    """Liveness probe — also reports whether a state is currently loaded."""
+def health(session: "Session" = Depends(get_session)):
+    """Liveness probe — reports the caller's session and the active-session count."""
     return {
         "status": "ok",
-        "state_loaded": bool(_messages),
-        "message_count": len(_messages),
-        "tokenizer": _tok.name,
+        "session_id": session.id,
+        "state_loaded": bool(session.messages),
+        "message_count": len(session.messages),
+        "tokenizer": session.tok.name,
+        "active_sessions": len(_SESSIONS),
     }
+
+
+# --- Session management --------------------------------------------------------
+@app.post("/api/session")
+def create_session(_auth: None = Depends(_verify_api_key)):
+    """Mint a fresh, empty session and return its id.
+
+    Clients can also just invent their own id and send it as ``X-Session-Id`` —
+    `_resolve_session` creates unknown ids on demand — but this gives a
+    collision-free server-issued UUID for tabs that prefer one.
+    """
+    now = time.time()
+    _evict_idle_sessions(now)
+    sid = uuid.uuid4().hex
+    _SESSIONS[sid] = Session(id=sid)
+    audit_log.info("session create id=%s", sid)
+    return {"session_id": sid}
+
+
+@app.get("/api/sessions")
+def list_sessions(_auth: None = Depends(_verify_api_key)):
+    """List active sessions with lightweight metadata (no message bodies)."""
+    now = time.time()
+    return {
+        "active_sessions": len(_SESSIONS),
+        "sessions": [
+            {
+                "session_id": s.id,
+                "is_default": s.id == DEFAULT_SESSION_ID,
+                "state_loaded": bool(s.messages),
+                "message_count": len(s.messages),
+                "model": s.state.get("model") if s.state else None,
+                "tokenizer": s.tok.name,
+                "created_at": s.created_at,
+                "last_active": s.last_active,
+                "idle_seconds": round(now - s.last_active, 1),
+            }
+            for s in sorted(_SESSIONS.values(), key=lambda s: s.last_active, reverse=True)
+        ],
+    }
+
+
+@app.delete("/api/session/{sid}")
+def delete_session(sid: str, _auth: None = Depends(_verify_api_key)):
+    """Drop a session's loaded state, freeing its memory.
+
+    The default session can't be deleted — it's cleared (reset to empty) instead
+    so the header-less path keeps working.
+    """
+    if sid == DEFAULT_SESSION_ID:
+        _SESSIONS[DEFAULT_SESSION_ID] = Session(id=DEFAULT_SESSION_ID)
+        return {"deleted": False, "cleared": True, "session_id": sid}
+    existed = _SESSIONS.pop(sid, None) is not None
+    if not existed:
+        raise HTTPException(404, f"Unknown session: {sid}")
+    audit_log.info("session delete id=%s", sid)
+    return {"deleted": True, "cleared": False, "session_id": sid}
 
 
 @app.post("/api/load")
 @limiter.limit(RATE_LIMIT_HEAVY)
-def load_state(request: Request, req: LoadRequest, _auth: None = Depends(_verify_api_key)):
+def load_state(request: Request, req: LoadRequest,
+               session: "Session" = Depends(get_session),
+               _auth: None = Depends(_verify_api_key)):
     path = _validate_path(req.path)
     if not path.is_file():
         raise HTTPException(404, f"File not found: {path}")
@@ -638,8 +780,8 @@ def load_state(request: Request, req: LoadRequest, _auth: None = Depends(_verify
     except json.JSONDecodeError as e:
         raise HTTPException(400, f"Invalid JSON: {e}")
     raw["_loaded_path"] = str(path)
-    audit_log.info("load path=%s", path)
-    return _ingest_state(raw)
+    audit_log.info("load path=%s session=%s", path, session.id)
+    return _ingest_state(raw, session)
 
 
 class LoadContentRequest(BaseModel):
@@ -650,7 +792,9 @@ class LoadContentRequest(BaseModel):
 
 @app.post("/api/load_content")
 @limiter.limit(RATE_LIMIT_HEAVY)
-def load_content(request: Request, req: LoadContentRequest, _auth: None = Depends(_verify_api_key)):
+def load_content(request: Request, req: LoadContentRequest,
+                 session: "Session" = Depends(get_session),
+                 _auth: None = Depends(_verify_api_key)):
     """Load a state.json from uploaded text instead of a server-side path.
 
     Lets the UI offer a file picker so users don't have to type an absolute path
@@ -663,12 +807,12 @@ def load_content(request: Request, req: LoadContentRequest, _auth: None = Depend
         raw = json.loads(req.text)
     except json.JSONDecodeError as e:
         raise HTTPException(400, f"Invalid JSON: {e}")
-    audit_log.info("load_content size=%d", len(req.text))
-    return _ingest_state(raw)
+    audit_log.info("load_content size=%d session=%s", len(req.text), session.id)
+    return _ingest_state(raw, session)
 
 
 @app.get("/api/load_stream")
-async def load_stream(path: str, _auth: None = Depends(_verify_api_key)):
+async def load_stream(path: str, session: str | None = None, _auth: None = Depends(_verify_api_key)):
     """Progressively load a (possibly large) state.json over Server-Sent Events.
 
     Same pipeline and result as `/api/load`, but instead of blocking until the
@@ -684,6 +828,7 @@ async def load_stream(path: str, _auth: None = Depends(_verify_api_key)):
     EventSource on those events (otherwise the browser auto-reconnects).
     """
     target = _validate_path(path)
+    sess = _resolve_session(session)
 
     async def gen():
         if not target.is_file():
@@ -696,7 +841,7 @@ async def load_stream(path: str, _auth: None = Depends(_verify_api_key)):
             return
         raw["_loaded_path"] = str(target)
         try:
-            for event in _build_summary_streaming(raw):
+            for event in _build_summary_streaming(raw, sess):
                 yield _sse(event)
                 # Yield control between batches so a huge file doesn't starve the
                 # event loop (and the bytes flush incrementally to the browser).
@@ -717,7 +862,9 @@ async def load_stream(path: str, _auth: None = Depends(_verify_api_key)):
 
 @app.post("/api/compact")
 @limiter.limit(RATE_LIMIT_HEAVY)
-def compact(request: Request, req: CompactRequest, _auth: None = Depends(_verify_api_key)):
+def compact(request: Request, req: CompactRequest,
+            session: "Session" = Depends(get_session),
+            _auth: None = Depends(_verify_api_key)):
     """Simulate a context refresh / compaction.
 
     Keeps every system message plus the last ``keep_last_n`` messages verbatim,
@@ -725,6 +872,7 @@ def compact(request: Request, req: CompactRequest, _auth: None = Depends(_verify
     size is ``summary_ratio`` of the tokens it replaces. Returns the before and
     after windows so the UI can show what a refresh reclaims.
     """
+    _state, _messages = session.state, session.messages
     if not _messages:
         raise HTTPException(400, "No state loaded")
 
@@ -806,7 +954,9 @@ def compact(request: Request, req: CompactRequest, _auth: None = Depends(_verify
 
 
 @app.post("/api/compaction_preview")
-def compaction_preview(req: CompactRequest, _auth: None = Depends(_verify_api_key)):
+def compaction_preview(req: CompactRequest,
+                       session: "Session" = Depends(get_session),
+                       _auth: None = Depends(_verify_api_key)):
     """Preview *which* messages would be summarised first, in eviction order.
 
     Where `/api/compact` answers "how much would a refresh reclaim", this answers
@@ -823,6 +973,7 @@ def compaction_preview(req: CompactRequest, _auth: None = Depends(_verify_api_ke
     (``in_recommended_set``), so the panel can highlight "summarise these N to get
     back under" rather than forcing an all-or-nothing collapse.
     """
+    _state, _messages = session.state, session.messages
     if not _messages:
         raise HTTPException(400, "No state loaded")
 
@@ -908,7 +1059,9 @@ class TrimToFitRequest(BaseModel):
 
 
 @app.post("/api/trim_to_fit")
-def trim_to_fit(req: TrimToFitRequest, _auth: None = Depends(_verify_api_key)):
+def trim_to_fit(req: TrimToFitRequest,
+                session: "Session" = Depends(get_session),
+                _auth: None = Depends(_verify_api_key)):
     """Compute the minimal set of oldest non-system messages to remove so that
     total token usage falls at or below ``target_tokens``.
 
@@ -918,6 +1071,7 @@ def trim_to_fit(req: TrimToFitRequest, _auth: None = Depends(_verify_api_key)):
     the candidates. Also writes the trimmed state to ``state_trimmed.json``
     alongside the originally loaded file when the state was loaded by path.
     """
+    _state, _messages = session.state, session.messages
     if not _messages:
         raise HTTPException(400, "No state loaded")
 
@@ -1148,7 +1302,9 @@ class RetryPlannerRequest(BaseModel):
 
 @app.post("/api/retry_planner")
 @limiter.limit(RATE_LIMIT_HEAVY)
-def retry_planner(request: Request, req: RetryPlannerRequest, _auth: None = Depends(_verify_api_key)):
+def retry_planner(request: Request, req: RetryPlannerRequest,
+                  session: "Session" = Depends(get_session),
+                  _auth: None = Depends(_verify_api_key)):
     """Suggest cheaper mechanical rewrites for the loaded run's heaviest messages.
 
     Walks the most expensive messages (those at/above ``min_tokens``, heaviest
@@ -1158,6 +1314,7 @@ def retry_planner(request: Request, req: RetryPlannerRequest, _auth: None = Depe
     projected window usage so the UI can show "rewrite these N to reclaim ~X
     tokens" without an LLM call.
     """
+    _state, _messages, _tok = session.state, session.messages, session.tok
     if not _messages:
         raise HTTPException(400, "No state loaded")
 
@@ -1433,13 +1590,15 @@ async def watch_ws(websocket: WebSocket):
 
 
 @app.get("/api/message/{index}")
-def get_message(index: int, _auth: None = Depends(_verify_api_key)):
+def get_message(index: int, session: "Session" = Depends(get_session),
+                _auth: None = Depends(_verify_api_key)):
+    _messages = session.messages
     if not _messages:
         raise HTTPException(400, "No state loaded")
     if index < 0 or index >= len(_messages):
         raise HTTPException(404, f"No message at index {index}")
     msg = _messages[index]
-    return {**msg, "token_list": tokenize(msg["text"])}
+    return {**msg, "token_list": tokenize(msg["text"], session.tok)}
 
 
 # ---------------------------------------------------------------------------
@@ -1463,14 +1622,14 @@ class RangeCompareRequest(BaseModel):
     label_b: str = "Range B"
 
 
-def _range_stats(start: int, end: int, used: int, window: int) -> dict:
+def _range_stats(messages: list[dict], start: int, end: int, used: int, window: int) -> dict:
     """Token breakdown for the inclusive message span ``[start, end]``.
 
-    Operates on the loaded ``_messages`` singleton (summary entries carry
+    Operates on the given session's ``messages`` (summary entries carry
     ``tokens``/``category``). ``used`` is the whole conversation's token total and
     ``window`` the context size, so each span can report its share of both.
     """
-    span = _messages[start:end + 1]
+    span = messages[start:end + 1]
     totals: dict[str, int] = {}
     for m in span:
         totals[m["category"]] = totals.get(m["category"], 0) + m["tokens"]
@@ -1500,13 +1659,16 @@ def _range_stats(start: int, end: int, used: int, window: int) -> dict:
 
 
 @app.post("/api/range_compare")
-def range_compare(req: RangeCompareRequest, _auth: None = Depends(_verify_api_key)):
+def range_compare(req: RangeCompareRequest,
+                  session: "Session" = Depends(get_session),
+                  _auth: None = Depends(_verify_api_key)):
     """Compare two selected spans of the loaded conversation side by side.
 
     Returns each span's per-category token totals, token sum, message count, and
     share of the window/total, plus a per-category delta (B − A) and the count of
     overlapping indices (so the UI can warn when the two spans intersect).
     """
+    _state, _messages = session.state, session.messages
     if not _messages:
         raise HTTPException(400, "No state loaded")
 
@@ -1526,8 +1688,8 @@ def range_compare(req: RangeCompareRequest, _auth: None = Depends(_verify_api_ke
     a_start, a_end = normalize(req.a_start, req.a_end)
     b_start, b_end = normalize(req.b_start, req.b_end)
 
-    a = _range_stats(a_start, a_end, used, window)
-    b = _range_stats(b_start, b_end, used, window)
+    a = _range_stats(_messages, a_start, a_end, used, window)
+    b = _range_stats(_messages, b_start, b_end, used, window)
 
     all_cats = sorted(set(a["totals_by_category"]) | set(b["totals_by_category"]))
     delta_by_category = {
@@ -2016,15 +2178,17 @@ class ExportMarkdownRequest(BaseModel):
 
 
 @app.post("/api/export_markdown")
-def export_markdown(req: ExportMarkdownRequest, _auth: None = Depends(_verify_api_key)):
+def export_markdown(req: ExportMarkdownRequest,
+                    session: "Session" = Depends(get_session),
+                    _auth: None = Depends(_verify_api_key)):
     """Export the loaded context window as a compact markdown transcript.
 
     Operates on whatever's currently loaded (via ``/api/load`` or the file
     upload). Returns the rendered markdown plus a suggested download filename.
     """
-    if not _messages:
+    if not session.messages:
         raise HTTPException(400, "No state loaded")
-    summary, full_messages, _ = _build_summary(_state)
+    summary, full_messages, _ = _build_summary(session.state)
     max_chars = req.max_chars_per_message or None  # 0 -> full text
     md = _render_markdown(full_messages, summary, max_chars=max_chars)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
@@ -2037,7 +2201,8 @@ def export_markdown(req: ExportMarkdownRequest, _auth: None = Depends(_verify_ap
 # ---------------------------------------------------------------------------
 
 @app.get("/api/export_csv")
-def export_csv(_auth: None = Depends(_verify_api_key)):
+def export_csv(session: "Session" = Depends(get_session),
+               _auth: None = Depends(_verify_api_key)):
     """Export the loaded context window as a CSV file.
 
     One row per message with columns: index, role, category, tool_name,
@@ -2045,6 +2210,7 @@ def export_csv(_auth: None = Depends(_verify_api_key)):
     chars).  Returns the CSV as a plain-text streaming response with an
     appropriate Content-Disposition header.
     """
+    _state, _messages = session.state, session.messages
     if not _messages:
         raise HTTPException(400, "No state loaded")
 
@@ -2090,7 +2256,8 @@ def export_csv(_auth: None = Depends(_verify_api_key)):
 # ---------------------------------------------------------------------------
 
 @app.get("/api/replay/{step}")
-def replay_step(step: int, _auth: None = Depends(_verify_api_key)):
+def replay_step(step: int, session: "Session" = Depends(get_session),
+                _auth: None = Depends(_verify_api_key)):
     """Return a synthetic summary snapshot containing only ``messages[0..step]``.
 
     All tokenization is served from ``_MSG_CACHE`` / ``_TOKEN_COUNT_CACHE`` so
@@ -2101,6 +2268,7 @@ def replay_step(step: int, _auth: None = Depends(_verify_api_key)):
     Raises ``HTTPException`` 404 if no state is loaded, 400 if ``step`` is out
     of range.
     """
+    _state, _messages, _tok = session.state, session.messages, session.tok
     if not _messages:
         raise HTTPException(404, "No state loaded — load a file first")
     n = len(_messages)
