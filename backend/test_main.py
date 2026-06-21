@@ -18,6 +18,23 @@ from fastapi.testclient import TestClient
 import main
 
 
+@pytest.fixture(autouse=True)
+def _allow_tmp_paths(tmp_path):
+    """Let tests load state files from pytest's tmp directory."""
+    main._ALLOWED_PATHS.append(tmp_path.resolve())
+    # Reset rate limiter storage so limits don't carry across tests.
+    if hasattr(main.app.state, "limiter"):
+        try:
+            main.app.state.limiter.reset()
+        except Exception:
+            try:
+                main.app.state.limiter._limiter.reset()
+            except Exception:
+                pass
+    yield
+    main._ALLOWED_PATHS.pop()
+
+
 @pytest.fixture
 def client():
     return TestClient(main.app)
@@ -203,8 +220,9 @@ def test_load_stream_commits_state_for_drilldown(client, tmp_path):
     assert r.json()["token_list"]
 
 
-def test_load_stream_missing_file_emits_error_event(client):
-    r = client.get("/api/load_stream", params={"path": "/no/such/state.json"})
+def test_load_stream_missing_file_emits_error_event(client, tmp_path):
+    missing = tmp_path / "state_missing.json"
+    r = client.get("/api/load_stream", params={"path": str(missing)})
     assert r.status_code == 200  # error is in-stream, not an HTTP error
     events = _parse_sse(r.text)
     assert events[-1]["type"] == "error"
@@ -253,13 +271,14 @@ def test_ws_streams_update_for_existing_file(client, tmp_path):
         assert "emitted_at" in upd
 
 
-def test_ws_waiting_for_missing_file(client):
+def test_ws_waiting_for_missing_file(client, tmp_path):
+    missing = str(tmp_path / "state_missing.json")
     with client.websocket_connect(
-        "/api/watch/ws?path=/no/such/state.json&session=wsmiss&interval_ms=50"
+        f"/api/watch/ws?path={missing}&session=wsmiss&interval_ms=50"
     ) as ws:
         msg = ws.receive_json()
         assert msg["type"] == "waiting"
-        assert "/no/such/state.json" in msg["path"]
+        assert "state_missing.json" in msg["path"]
 
 
 def test_ws_refresh_command_pushes_update(client, tmp_path):

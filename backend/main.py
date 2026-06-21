@@ -8,6 +8,8 @@ import asyncio
 import functools
 import hashlib
 import json
+import logging
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -15,10 +17,34 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
+
+# --- Security configuration --------------------------------------------------
+API_KEY: str = os.environ.get("API_KEY", "")
+CORS_ORIGINS: list[str] = [
+    o.strip()
+    for o in os.environ.get(
+        "CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174",
+    ).split(",")
+    if o.strip()
+]
+RATE_LIMIT_DEFAULT: str = os.environ.get("RATE_LIMIT_DEFAULT", "60/minute")
+RATE_LIMIT_HEAVY: str = os.environ.get("RATE_LIMIT_HEAVY", "10/minute")
+MAX_CONTENT_SIZE: int = int(os.environ.get("MAX_CONTENT_SIZE", str(50 * 1024 * 1024)))
+_ALLOWED_PATHS: list[Path] = [
+    Path(p).resolve()
+    for p in os.environ.get(
+        "ALLOWED_PATHS",
+        str(Path(__file__).resolve().parent.parent.parent),  # fable5 root
+    ).split(",")
+    if p.strip()
+]
+
+audit_log = logging.getLogger("context_window.audit")
 
 try:
     import tiktoken
@@ -182,14 +208,72 @@ app = FastAPI(title="Context Visualizer")
 
 app.add_middleware(
     CORSMiddleware,
-    # 5173 is Vite's default; 5174 is what Vite falls back to when 5173 is taken.
-    allow_origins=[
-        "http://localhost:5173", "http://127.0.0.1:5173",
-        "http://localhost:5174", "http://127.0.0.1:5174",
-    ],
+    allow_origins=CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
+    allow_credentials=True,
 )
+
+
+# --- Rate limiting (best-effort; degrades gracefully if slowapi is absent) ----
+try:
+    from slowapi import Limiter, _rate_limit_exceeded_handler
+    from slowapi.util import get_remote_address
+    from slowapi.errors import RateLimitExceeded
+
+    limiter = Limiter(key_func=get_remote_address)
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    _has_limiter = True
+except ImportError:
+    _has_limiter = False
+
+    class _NoOpLimiter:
+        """Stub so ``@limiter.limit(...)`` decorators compile when slowapi is absent."""
+        def limit(self, *a, **kw):
+            def _decorator(fn):
+                return fn
+            return _decorator
+
+        def shared_limit(self, *a, **kw):
+            return self.limit(*a, **kw)
+
+    limiter = _NoOpLimiter()  # type: ignore[assignment]
+
+
+# --- API key authentication ---------------------------------------------------
+def _verify_api_key(
+    authorization: str | None = Header(None, alias="Authorization"),
+) -> None:
+    """Reject the request when ``API_KEY`` is configured and not matched.
+
+    Expects ``Authorization: Bearer <key>``. When ``API_KEY`` is empty
+    (local dev mode), all requests are allowed through.
+    """
+    if not API_KEY:
+        return
+    if not authorization:
+        raise HTTPException(401, "Missing Authorization header")
+    parts = authorization.split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer" or parts[1] != API_KEY:
+        raise HTTPException(403, "Invalid API key")
+
+
+# --- Path traversal protection ------------------------------------------------
+def _validate_path(raw: str) -> Path:
+    """Resolve a user-supplied path and verify it falls within ALLOWED_PATHS.
+
+    Raises HTTPException 403 if the path escapes the allowed tree.
+    """
+    target = Path(raw).expanduser().resolve()
+    for allowed in _ALLOWED_PATHS:
+        try:
+            target.relative_to(allowed)
+            return target
+        except ValueError:
+            continue
+    raise HTTPException(403, f"Path not within allowed directories")
+
 
 # Last loaded state, kept in memory for drill-down requests.
 _state: dict = {}
@@ -544,8 +628,9 @@ def health():
 
 
 @app.post("/api/load")
-def load_state(req: LoadRequest):
-    path = Path(req.path).expanduser()
+@limiter.limit(RATE_LIMIT_HEAVY)
+def load_state(request: Request, req: LoadRequest, _auth: None = Depends(_verify_api_key)):
+    path = _validate_path(req.path)
     if not path.is_file():
         raise HTTPException(404, f"File not found: {path}")
     try:
@@ -553,6 +638,7 @@ def load_state(req: LoadRequest):
     except json.JSONDecodeError as e:
         raise HTTPException(400, f"Invalid JSON: {e}")
     raw["_loaded_path"] = str(path)
+    audit_log.info("load path=%s", path)
     return _ingest_state(raw)
 
 
@@ -563,22 +649,26 @@ class LoadContentRequest(BaseModel):
 
 
 @app.post("/api/load_content")
-def load_content(req: LoadContentRequest):
+@limiter.limit(RATE_LIMIT_HEAVY)
+def load_content(request: Request, req: LoadContentRequest, _auth: None = Depends(_verify_api_key)):
     """Load a state.json from uploaded text instead of a server-side path.
 
     Lets the UI offer a file picker so users don't have to type an absolute path
     the backend can see. The text is parsed and run through the same pipeline as
     `/api/load`.
     """
+    if len(req.text) > MAX_CONTENT_SIZE:
+        raise HTTPException(413, f"Payload too large (max {MAX_CONTENT_SIZE // (1024*1024)} MB)")
     try:
         raw = json.loads(req.text)
     except json.JSONDecodeError as e:
         raise HTTPException(400, f"Invalid JSON: {e}")
+    audit_log.info("load_content size=%d", len(req.text))
     return _ingest_state(raw)
 
 
 @app.get("/api/load_stream")
-async def load_stream(path: str):
+async def load_stream(path: str, _auth: None = Depends(_verify_api_key)):
     """Progressively load a (possibly large) state.json over Server-Sent Events.
 
     Same pipeline and result as `/api/load`, but instead of blocking until the
@@ -593,7 +683,7 @@ async def load_stream(path: str):
     The stream ends after ``complete``/``error``; the client must close the
     EventSource on those events (otherwise the browser auto-reconnects).
     """
-    target = Path(path).expanduser()
+    target = _validate_path(path)
 
     async def gen():
         if not target.is_file():
@@ -626,7 +716,8 @@ async def load_stream(path: str):
 
 
 @app.post("/api/compact")
-def compact(req: CompactRequest):
+@limiter.limit(RATE_LIMIT_HEAVY)
+def compact(request: Request, req: CompactRequest, _auth: None = Depends(_verify_api_key)):
     """Simulate a context refresh / compaction.
 
     Keeps every system message plus the last ``keep_last_n`` messages verbatim,
@@ -715,7 +806,7 @@ def compact(req: CompactRequest):
 
 
 @app.post("/api/compaction_preview")
-def compaction_preview(req: CompactRequest):
+def compaction_preview(req: CompactRequest, _auth: None = Depends(_verify_api_key)):
     """Preview *which* messages would be summarised first, in eviction order.
 
     Where `/api/compact` answers "how much would a refresh reclaim", this answers
@@ -817,7 +908,7 @@ class TrimToFitRequest(BaseModel):
 
 
 @app.post("/api/trim_to_fit")
-def trim_to_fit(req: TrimToFitRequest):
+def trim_to_fit(req: TrimToFitRequest, _auth: None = Depends(_verify_api_key)):
     """Compute the minimal set of oldest non-system messages to remove so that
     total token usage falls at or below ``target_tokens``.
 
@@ -861,15 +952,17 @@ def trim_to_fit(req: TrimToFitRequest):
     if loaded_path:
         try:
             p = Path(loaded_path)
+            out = p.parent / "state_trimmed.json"
+            _validate_path(str(out))  # guard: only write within allowed dirs
             trimmed_raw = {**_state}
             trimmed_raw.pop("_loaded_path", None)
             keep_raw_msgs = [
                 _state["messages"][m["index"]] for m in kept
             ]
             trimmed_raw["messages"] = keep_raw_msgs
-            out = p.parent / "state_trimmed.json"
             out.write_text(json.dumps(trimmed_raw, ensure_ascii=False, indent=2))
             trimmed_path = str(out)
+            audit_log.info("trim_to_fit wrote=%s", out)
         except Exception:
             pass
 
@@ -1054,7 +1147,8 @@ class RetryPlannerRequest(BaseModel):
 
 
 @app.post("/api/retry_planner")
-def retry_planner(req: RetryPlannerRequest):
+@limiter.limit(RATE_LIMIT_HEAVY)
+def retry_planner(request: Request, req: RetryPlannerRequest, _auth: None = Depends(_verify_api_key)):
     """Suggest cheaper mechanical rewrites for the loaded run's heaviest messages.
 
     Walks the most expensive messages (those at/above ``min_tokens``, heaviest
@@ -1122,7 +1216,7 @@ def _sse(payload: dict) -> str:
 
 
 @app.get("/api/watch/stream")
-async def watch_stream(path: str, session: str = "default", interval_ms: int = 500):
+async def watch_stream(path: str, session: str = "default", interval_ms: int = 500, _auth: None = Depends(_verify_api_key)):
     """Stream live context-window stats for a state.json as it's written.
 
     Polls ``path`` every ``interval_ms`` (default 500ms) and emits an SSE event
@@ -1141,7 +1235,7 @@ async def watch_stream(path: str, session: str = "default", interval_ms: int = 5
     Per-session state (`_watch_sessions[session]`) carries a monotonic ``seq`` so
     a tab can tell a genuinely new frame from a reconnect replay.
     """
-    target = Path(path).expanduser()
+    target = _validate_path(path)
     interval = max(interval_ms, 50) / 1000
     sess = _watch_sessions.setdefault(session, {"seq": 0, "last_mtime": None})
 
@@ -1248,17 +1342,32 @@ async def watch_ws(websocket: WebSocket):
       mid-stream (and force an immediate read of it).
 
     Connection params (query string): ``path``, ``session`` (per-tab ``seq``
-    bookkeeping, shared with the SSE watcher), ``interval_ms`` (default 500).
+    bookkeeping, shared with the SSE watcher), ``interval_ms`` (default 500),
+    ``token`` (API key for authentication when API_KEY is set).
     """
-    await websocket.accept()
+    # WebSocket auth: check token query param since headers aren't standard for WS.
     params = websocket.query_params
+    if API_KEY:
+        ws_token = params.get("token", "")
+        if ws_token != API_KEY:
+            await websocket.close(code=4003, reason="Invalid API key")
+            return
+    await websocket.accept()
     session = params.get("session", "default")
     try:
         interval_ms = int(params.get("interval_ms", 500) or 500)
     except ValueError:
         interval_ms = 500
+    init_path = params.get("path", "").strip()
+    if init_path:
+        try:
+            _validate_path(init_path)
+        except HTTPException:
+            await websocket.send_json({"type": "error", "detail": "Path not within allowed directories"})
+            await websocket.close()
+            return
     ctrl = {
-        "path": params.get("path", "").strip(),
+        "path": init_path,
         "interval": max(interval_ms, 50) / 1000,
         "force": False,
         "closed": False,
@@ -1283,8 +1392,13 @@ async def watch_ws(websocket: WebSocket):
                     except (KeyError, TypeError, ValueError):
                         pass
                 elif action == "set_path":
-                    ctrl["path"] = str(cmd.get("path", "")).strip()
-                    ctrl["force"] = True
+                    new_path = str(cmd.get("path", "")).strip()
+                    try:
+                        _validate_path(new_path)
+                        ctrl["path"] = new_path
+                        ctrl["force"] = True
+                    except HTTPException:
+                        pass  # silently reject invalid paths
         except WebSocketDisconnect:
             ctrl["closed"] = True
 
@@ -1303,7 +1417,7 @@ async def watch_ws(websocket: WebSocket):
             else:
                 try:
                     event, last_mtime = _watch_event(
-                        Path(path).expanduser(), sess, last_mtime, ctrl["force"]
+                        _validate_path(path), sess, last_mtime, ctrl["force"]
                     )
                 except Exception as e:  # never let a transient FS error kill the loop
                     event = {"type": "error", "detail": str(e)}
@@ -1319,7 +1433,7 @@ async def watch_ws(websocket: WebSocket):
 
 
 @app.get("/api/message/{index}")
-def get_message(index: int):
+def get_message(index: int, _auth: None = Depends(_verify_api_key)):
     if not _messages:
         raise HTTPException(400, "No state loaded")
     if index < 0 or index >= len(_messages):
@@ -1386,7 +1500,7 @@ def _range_stats(start: int, end: int, used: int, window: int) -> dict:
 
 
 @app.post("/api/range_compare")
-def range_compare(req: RangeCompareRequest):
+def range_compare(req: RangeCompareRequest, _auth: None = Depends(_verify_api_key)):
     """Compare two selected spans of the loaded conversation side by side.
 
     Returns each span's per-category token totals, token sum, message count, and
@@ -1450,7 +1564,8 @@ class DiffRequest(BaseModel):
 
 
 @app.post("/api/diff")
-def diff_states(req: DiffRequest):
+@limiter.limit(RATE_LIMIT_HEAVY)
+def diff_states(request: Request, req: DiffRequest, _auth: None = Depends(_verify_api_key)):
     """Compare two state.json files and return a side-by-side summary.
 
     Each side can be supplied either as a server-visible file path or as raw
@@ -1465,7 +1580,7 @@ def diff_states(req: DiffRequest):
             except json.JSONDecodeError as e:
                 raise HTTPException(400, f"Invalid JSON: {e}")
         if path:
-            p = Path(path).expanduser()
+            p = _validate_path(path)
             if not p.is_file():
                 raise HTTPException(404, f"File not found: {p}")
             try:
@@ -1557,7 +1672,8 @@ def _branch_tail_stats(messages: list[dict], start: int, window: int) -> dict:
 
 
 @app.post("/api/branch_compare")
-def branch_compare(req: BranchCompareRequest):
+@limiter.limit(RATE_LIMIT_HEAVY)
+def branch_compare(request: Request, req: BranchCompareRequest, _auth: None = Depends(_verify_api_key)):
     """Compare two alternate conversation branches and locate where they diverge.
 
     Walks both branches from the start, matching messages by identity (role +
@@ -1574,7 +1690,7 @@ def branch_compare(req: BranchCompareRequest):
             except json.JSONDecodeError as e:
                 raise HTTPException(400, f"Invalid JSON: {e}")
         if path:
-            p = Path(path).expanduser()
+            p = _validate_path(path)
             if not p.is_file():
                 raise HTTPException(404, f"File not found: {p}")
             try:
@@ -1711,7 +1827,8 @@ def _summarize_for_model(messages: list[dict], model: str, window: int) -> dict:
 
 
 @app.post("/api/compare_models")
-def compare_models(req: CompareModelsRequest):
+@limiter.limit(RATE_LIMIT_HEAVY)
+def compare_models(request: Request, req: CompareModelsRequest, _auth: None = Depends(_verify_api_key)):
     """Compare how one conversation occupies the context window across models.
 
     Unlike ``/api/diff`` (two different runs), this holds the conversation fixed
@@ -1726,7 +1843,7 @@ def compare_models(req: CompareModelsRequest):
         except json.JSONDecodeError as e:
             raise HTTPException(400, f"Invalid JSON: {e}")
     elif req.path:
-        p = Path(req.path).expanduser()
+        p = _validate_path(req.path)
         if not p.is_file():
             raise HTTPException(404, f"File not found: {p}")
         try:
@@ -1899,7 +2016,7 @@ class ExportMarkdownRequest(BaseModel):
 
 
 @app.post("/api/export_markdown")
-def export_markdown(req: ExportMarkdownRequest):
+def export_markdown(req: ExportMarkdownRequest, _auth: None = Depends(_verify_api_key)):
     """Export the loaded context window as a compact markdown transcript.
 
     Operates on whatever's currently loaded (via ``/api/load`` or the file
@@ -1920,7 +2037,7 @@ def export_markdown(req: ExportMarkdownRequest):
 # ---------------------------------------------------------------------------
 
 @app.get("/api/export_csv")
-def export_csv():
+def export_csv(_auth: None = Depends(_verify_api_key)):
     """Export the loaded context window as a CSV file.
 
     One row per message with columns: index, role, category, tool_name,
@@ -1973,7 +2090,7 @@ def export_csv():
 # ---------------------------------------------------------------------------
 
 @app.get("/api/replay/{step}")
-def replay_step(step: int):
+def replay_step(step: int, _auth: None = Depends(_verify_api_key)):
     """Return a synthetic summary snapshot containing only ``messages[0..step]``.
 
     All tokenization is served from ``_MSG_CACHE`` / ``_TOKEN_COUNT_CACHE`` so
@@ -2019,7 +2136,7 @@ def replay_step(step: int):
 
 
 @app.get("/api/sibling_runs")
-def list_sibling_runs():
+def list_sibling_runs(_auth: None = Depends(_verify_api_key)):
     """Scan sibling project directories for loadable state.json files.
 
     Returns only files that parse as valid JSON objects with a ``messages``
