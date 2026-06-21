@@ -1,8 +1,11 @@
 /* ───────────────────────────────────────────────────────────────────────────
-   Theme palettes. Dark is the default (no attribute / data-theme="dark") so the
-   original look is preserved exactly; data-theme="light" on <html> flips to a
-   GitHub-light palette for daytime use. Only structural neutrals are themed —
-   accent hues (blue/green/red/amber) stay constant across both themes.
+   Theme palettes:
+   - dark (default): GitHub-dark, the original look.
+   - night: extra-dim, warm-tinted for late-night use — lower luminance and
+     amber-shifted text reduce eye strain in a dark room.
+   - light: GitHub-light for daytime use.
+   Only structural neutrals are themed; accent hues (blue/green/red/amber)
+   stay constant so status indicators remain recognizable across all themes.
    ─────────────────────────────────────────────────────────────────────────── */
 :root,
 :root[data-theme='dark'] {
@@ -18,6 +21,33 @@
   --text-2: #c9d1d9;
   --text-muted: #8b949e;
   --text-faint: #6e7681;
+}
+
+/* Night mode — extra-dim, amber-shifted palette for late-night viewing.
+   Backgrounds are ~30% darker than the standard dark theme; text is warmed
+   toward cream/amber to reduce blue-light emission. Accent hues are
+   intentionally preserved so status colors remain readable. */
+:root[data-theme='night'] {
+  --bg: #080a0c;
+  --bg-deep: #040506;
+  --surface: #0d1012;
+  --surface-2: #111416;
+  --surface-3: #15181a;
+  --surface-hover: #191d1f;
+  --border: #232829;
+  --accent-bg: #091510;
+  --text: #d4c4a4;
+  --text-2: #b8a882;
+  --text-muted: #7a6e56;
+  --text-faint: #5a5040;
+}
+
+/* Night-mode softened accent badges — dark tints already read on night
+   backgrounds; only the most prominent need a small luminance nudge. */
+:root[data-theme='night'] .error {
+  background: #2a0e0c;
+  color: #e89490;
+  border-color: #c04040;
 }
 
 :root[data-theme='light'] {

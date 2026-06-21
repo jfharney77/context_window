@@ -1837,3 +1837,59 @@ in its `complete` event.
   the changes follow the established endpoint/component/test conventions and were
   verified by code review. Run `cd backend && .venv/bin/python -m pytest -q` and
   `cd frontend && npx vite build` once the environment permits.
+
+---
+
+# [UX] Dark mode — Night theme + OS preference detection
+
+## What it does
+
+The app already had a dark/light toggle (dark is the default). This adds:
+
+1. **Night theme** — a third palette between dark and light, optimised for
+   viewing in a pitch-dark room: backgrounds are ~30% dimmer than the standard
+   dark theme, and text is shifted toward warm cream/amber to reduce blue-light
+   emission. Accent hues (blue/green/red/amber) stay unchanged so status
+   indicators remain readable. The cycle is **Dark → Night → Light → Dark**.
+
+2. **OS `prefers-color-scheme` auto-detection** on first visit. Before any
+   explicit choice is stored the app mirrors the system setting: a light-mode OS
+   opens to Light, a dark-mode OS opens to Dark. Once the user clicks the toggle
+   and makes a choice, that persists (the live-listener is only installed when no
+   stored preference exists, so it doesn't override a user selection).
+
+## What changed
+
+### `frontend/src/styles.css`
+
+Added a `:root[data-theme='night']` palette block:
+```
+--bg: #080a0c  (near-black)         --text: #d4c4a4  (warm cream)
+--surface: #0d1012                   --text-2: #b8a882
+--border: #232829                    --text-muted: #7a6e56
+```
+A small `:root[data-theme='night'] .error` override keeps the red error badge
+readable against the darker surface.
+
+### `frontend/src/App.jsx`
+
+- `APPEARANCE_CYCLE = ['dark', 'night', 'light']` drives the toggle.
+- `nextAppearance(current)` cycles through the array mod-3.
+- `loadAppearance()` now accepts `'night'` as a stored value and, when no value
+  is stored yet, checks `window.matchMedia('(prefers-color-scheme: light)')`.
+- `APPEARANCE_LABEL` and `APPEARANCE_TITLE` map each theme to its button label
+  and tooltip (pointing to the *next* theme).
+- A second `useEffect` (mount-only) installs a `prefers-color-scheme` change
+  listener *only* when `localStorage` holds no explicit choice, so live OS
+  dark/light switching is mirrored until the user makes their first manual pick.
+- The header toggle button uses the new maps instead of the hardcoded strings.
+
+## What remains / known limits
+
+- A handful of one-off accent badges (`.mc-overflow-tag`, `.delta-amber/.red`,
+  `.mc-delta` variants, `.alarm-banner`) haven't been individually tuned for
+  Night; they remain legible but weren't softened the way the Light overrides are.
+- The OS auto-detection is install-time only (first visit); a Settings panel to
+  reset to "follow OS" would need explicit UI.
+- Vite build blocked by sandbox; changes are plain valid CSS + minimal JSX and
+  follow the established theme conventions.

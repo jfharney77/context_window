@@ -56,17 +56,36 @@ function saveTheme(t) {
   try { localStorage.setItem(THEME_KEY, JSON.stringify(t)) } catch {}
 }
 
-// Appearance theme (dark/light). Dark is the default so the original look is
-// preserved when nothing is stored; the choice persists across sessions.
+// Appearance theme (dark/night/light). On first visit we honour the OS
+// prefers-color-scheme: 'light' OS → 'light', dark OS → 'dark'. Once the user
+// picks a theme it's persisted and the OS preference is no longer consulted.
 const APPEARANCE_KEY = 'cv_appearance'
+const APPEARANCE_CYCLE = ['dark', 'night', 'light']
+
+function nextAppearance(current) {
+  const i = APPEARANCE_CYCLE.indexOf(current)
+  return APPEARANCE_CYCLE[(i + 1) % APPEARANCE_CYCLE.length]
+}
 
 function loadAppearance() {
   try {
     const v = localStorage.getItem(APPEARANCE_KEY)
-    return v === 'light' || v === 'dark' ? v : 'dark'
+    if (v === 'light' || v === 'dark' || v === 'night') return v
+    // First visit: mirror the OS preference.
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+    }
+    return 'dark'
   } catch {
     return 'dark'
   }
+}
+
+const APPEARANCE_LABEL = { dark: '🌙 Night mode', night: '☀ Light', light: '◑ Dark' }
+const APPEARANCE_TITLE = {
+  dark: 'Switch to extra-dim Night mode (late-night viewing)',
+  night: 'Switch to Light mode',
+  light: 'Switch to Dark mode',
 }
 
 // Price per 1 000 input tokens (USD). First substring match wins.
@@ -202,6 +221,20 @@ export default function App() {
     document.documentElement.dataset.theme = appearance
     try { localStorage.setItem(APPEARANCE_KEY, appearance) } catch {}
   }, [appearance])
+
+  // On first render, mirror the OS prefers-color-scheme live if the user
+  // hasn't stored an explicit choice yet. This handles the case where someone
+  // opens the app at night (OS dark) vs. midday (OS light) without having ever
+  // touched the toggle.
+  useEffect(() => {
+    const stored = (() => { try { return localStorage.getItem(APPEARANCE_KEY) } catch { return null } })()
+    if (stored) return // user has made an explicit choice — leave it alone
+    const mq = window.matchMedia?.('(prefers-color-scheme: light)')
+    if (!mq) return
+    const handler = (e) => setAppearance(e.matches ? 'light' : 'dark')
+    mq.addEventListener('change', handler)
+    return () => mq.removeEventListener('change', handler)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Cmd/Ctrl+L focuses the load-path input for faster repeated analysis.
   useEffect(() => {
@@ -705,11 +738,11 @@ export default function App() {
         <button
           type="button"
           className="theme-toggle"
-          onClick={() => setAppearance((a) => (a === 'dark' ? 'light' : 'dark'))}
-          title={`Switch to ${appearance === 'dark' ? 'light' : 'dark'} theme`}
-          aria-label={`Switch to ${appearance === 'dark' ? 'light' : 'dark'} theme`}
+          onClick={() => setAppearance(nextAppearance)}
+          title={APPEARANCE_TITLE[appearance]}
+          aria-label={APPEARANCE_TITLE[appearance]}
         >
-          {appearance === 'dark' ? '☀ Light' : '☾ Dark'}
+          {APPEARANCE_LABEL[appearance]}
         </button>
       </header>
 
