@@ -430,15 +430,18 @@ def test_compare_models_baseline_defaults_to_lightest(client, tmp_path):
 def test_compare_models_explicit_baseline_signs_deltas(client, tmp_path):
     # Pinning the baseline to a heavier model makes more-efficient models report
     # a negative delta_vs_baseline (they spend fewer tokens on the same text).
+    # Use CJK text, where o200k (gpt-4o) is markedly more efficient than cl100k
+    # (gpt-4). Clean English ASCII tokenizes near-identically across the two, so a
+    # divergent script is needed to actually exercise the delta sign.
     r = _compare(client, tmp_path, {
-        "messages": [{"role": "human", "content": "hello world from the agent " * 20}],
+        "messages": [{"role": "human", "content": "你好世界这是一个测试 " * 20}],
     }, models=["gpt-4o", "gpt-4"], baseline="gpt-4")
     by_model = {m["model"]: m for m in r.json()["models"]}
     assert r.json()["baseline_model"] == "gpt-4"
     assert by_model["gpt-4"]["is_baseline"] is True
     assert by_model["gpt-4"]["delta_vs_baseline"] == 0
-    # cl100k (gpt-4) spends more tokens than o200k (gpt-4o) on the same English
-    # text, so gpt-4o reads as a negative delta against the gpt-4 baseline.
+    # cl100k (gpt-4) spends more tokens than o200k (gpt-4o) on the same CJK text,
+    # so gpt-4o reads as a negative delta against the gpt-4 baseline.
     assert by_model["gpt-4o"]["delta_vs_baseline"] < 0
     assert by_model["gpt-4o"]["pct_vs_baseline"] < 0
 
