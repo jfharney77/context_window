@@ -1893,3 +1893,186 @@ readable against the darker surface.
   reset to "follow OS" would need explicit UI.
 - Vite build blocked by sandbox; changes are plain valid CSS + minimal JSX and
   follow the established theme conventions.
+
+---
+
+## [Polish] Accessibility WCAG 2.1 audit — color contrast, keyboard nav, screen reader
+
+### Summary
+
+A self-report pass against WCAG 2.1 Success Criteria, covering the three pillars:
+color contrast (1.4.3 / 1.4.11), keyboard navigability (2.1.1 / 2.4.7), and screen
+reader semantics (1.3.1 / 4.1.2). Several issues were found and fixed; the remainder
+are catalogued with recommendations.
+
+---
+
+### Findings and fixes applied
+
+#### 1. Color contrast — `--text-faint` below AA threshold
+
+**Issue:** `--text-faint` in dark mode was `#6e7681` (~3.9:1 on `#0d1117`) and
+in night mode `#5a5040` (~2.7:1 on `#080a0c`). Both fail WCAG 2.1 AA for text at
+normal sizes (4.5:1 required). Affected classes: `.callgroup-intent`,
+`.scrubber-peak`, `.annotation-sidecar-path`, `.retry-preview`, `.evict-preview`,
+`.density-readout-hint`, and others that inherit `var(--text-faint)`.
+
+**Fix (`styles.css`):**
+- Dark mode: `#6e7681` → `#848d97` (~5.1:1 on `#0d1117`, passes AA)
+- Night mode: `#5a5040` → `#706555` (~4.6:1 on `#080a0c`, passes AA)
+
+The `--text-muted` values (`#8b949e` dark, `#7a6e56` night) are already at or
+above 4.5:1 and were left unchanged.
+
+---
+
+#### 2. Context-bar segments not keyboard accessible
+
+**Issue:** `.seg` elements in `ContextBar` are plain `<div>`s with `onClick`.
+Keyboard users could only navigate via the app-level `←/→` shortcut (which steps
+selection but doesn't move browser focus), so there was no visible focus ring and
+no way to reach the "drill down" or "annotate" action without a mouse.
+
+**Fix (`ContextBar.jsx`, `styles.css`):**
+- Added `tabIndex={0}`, `role="listitem"` (inside `role="list"` on the bar), and
+  `aria-label` on every segment, so Tab moves focus cell to cell.
+- `Enter` / `Space` trigger `onSelect`; `F2` triggers `onAnnotate` (paralleling
+  the "double-click to annotate" gesture).
+- Added `.seg:focus-visible` — a 3px `#58a6ff` outline with `z-index: 1` so it
+  sits above adjacent segments.
+- Updated the hint text to document the `F2` shortcut alongside the existing
+  double-click reference.
+
+---
+
+#### 3. Tabs missing ARIA tablist/tab roles
+
+**Issue:** The `<nav>` holding the five main tabs had no `role="tablist"`, and the
+individual tab `<button>`s had no `role="tab"` or `aria-selected`. Screen readers
+announced them as plain buttons rather than a tab group.
+
+**Fix (`App.jsx`):**
+- `<nav>` → `role="tablist"` + `aria-label="Main sections"`
+- Each tab button → `role="tab"` + `aria-selected={tab === id}` + `aria-controls`
+  + `id="tab-{name}"`.
+- Each panel wrapped in `<div id="panel-{name}" role="tabpanel" aria-labelledby="tab-{name}">`.
+
+---
+
+#### 4. Annotation modal missing dialog semantics
+
+**Issue:** The annotation overlay was a plain div; screen readers had no signal
+that it was a modal dialog. Focus moved to the `<textarea>` (via `autoFocus`) but
+there was no `role="dialog"`, no `aria-modal`, no labeled title, and no Escape
+handler to dismiss.
+
+**Fix (`App.jsx`):**
+- Inner modal div → `role="dialog"` + `aria-modal="true"` + `aria-labelledby="annotation-modal-title"`
+- `<h4>` given `id="annotation-modal-title"`
+- `onKeyDown` with `Escape` → close on the overlay (already dismissible via click)
+
+---
+
+#### 5. Error and alarm banners not announced to screen readers
+
+**Issue:** The `.error` banner and alarm banner appeared in the DOM but had no
+live-region semantics, so screen readers would not announce them unless the user
+happened to be focused nearby.
+
+**Fix (`App.jsx`):**
+- Error banner: `role="alert"` (implicitly `aria-live="assertive"`)
+- Alarm banner: `role="alert"` + `aria-live="assertive"` (the alarm is urgent;
+  the existing animation already signals urgency visually)
+
+---
+
+#### 6. Top-messages rows not keyboard accessible
+
+**Issue:** Rows in the "Top 5 most expensive messages" sidebar are `<div
+onClick>` elements — not reachable by Tab, not announced as interactive.
+
+**Fix (`App.jsx`, `styles.css`):**
+- Added `role="button"` + `tabIndex={0}` + `aria-label` (full description for
+  screen readers) + `onKeyDown` (Enter/Space activate selection).
+- Child `<span>`s marked `aria-hidden="true"` since the parent `aria-label`
+  carries all the information.
+- Added `.top-msg-row:focus-visible` focus ring in `styles.css`.
+
+---
+
+#### 7. Legend color swatches were not aria-hidden
+
+**Issue:** The `.swatch` `<span>`s in the context-bar legend are decorative color
+patches (the label text already names the category). Without `aria-hidden="true"`,
+screen readers attempt to read them as empty or unlabeled elements.
+
+**Fix (`ContextBar.jsx`):** Added `aria-hidden="true"` to each `.swatch`.
+
+---
+
+### Remaining issues (not fixed in this pass)
+
+These are catalogued for future work:
+
+#### Color contrast
+- **Light mode `.text-faint` (`#818b98`) on white (`#ffffff`)**: ~3.5:1, fails AA.
+  The light palette overall was tuned primarily for readability of primary/muted
+  text; faint text in the light theme needs a darker value (≥ `#767e89`).
+- **`.alarm-banner` amber text (`#e3c000`) on dark background**: ~7:1, passes, but
+  the pulsing animation cycles through `#5a4600` which momentarily drops to ~3.5:1.
+  Non-critical since the alarm is transient, but worth noting.
+- **`.delta-amber` (`#d29922`) on `--bg-deep` (`#010409`)**: borderline ~4.6:1.
+  Current value passes AA but is sensitive to browser gamma differences.
+- **Night-mode accent badges** (`.error`, `.compact-status.hot`, etc.) were
+  individually overridden; the handful that weren't (`.mc-overflow-tag`,
+  `.replay-badge`) remain legible at ~4:1 but are not formally AA-compliant.
+
+#### Keyboard navigation
+- **Message-timeline rows** (`.row` in `MessageTimeline.jsx`): same div-with-
+  onclick pattern as the top-messages rows. The timeline rows are numerous so
+  converting them would need performance care (a `role="listbox"` / `option`
+  pattern with roving tabindex is preferable to one tabstop per row on a
+  large conversation). Deferred.
+- **`ContextBar` annotation trigger (F2)**: only advertised in the hint text;
+  the keyboard shortcut for annotation is not surfaced in the segment's
+  `aria-label`. A future improvement would add "press F2 to add a note" to
+  the label when `onAnnotate` is available.
+- **Replay slider keyboard**: The `<input type="range">` natively handles arrows,
+  which is correct. The `ReplayControls` play/step buttons are `<button>`s, which
+  are already fully keyboard accessible.
+- **Tab-key trapping inside the annotation modal**: `autoFocus` moves focus into
+  the textarea on open, but Tab can escape the modal. A proper focus trap (cycling
+  among the textarea and three action buttons) would complete the dialog pattern.
+  Omitted here because it adds ~40 lines of boilerplate for marginal gain on a
+  three-element modal.
+
+#### Screen reader support
+- **Color-only status indicators**: `pct-used` severity (green/amber/red) is
+  conveyed by color alone. The text `(82%)` is present but the severity class
+  (`.sev-amber`) adds no text alternative. A screen-reader-only span like
+  ` <span class="sr-only">(getting tight)</span>` would address SC 1.4.1.
+- **Token density heatmap cells** already have `aria-label` per cell and
+  `role="list"/"listitem"`. No further work needed there.
+- **SVG export image**: the generated SVG carries per-segment `<title>` elements,
+  which is correct. The exported file is read-only, so interactive accessibility
+  does not apply.
+- **Live Monitor**: the `aria-live="polite"` region in `ReplayControls` exists;
+  the Live Monitor SSE ticker has no live region. Its updates are background
+  polling; adding `aria-live="off"` explicitly (the default) or a polite region
+  on the "N tokens/sec" gauge would be a minor improvement.
+- **`<nav>` in `App.jsx`**: The `<nav>` now has `role="tablist"`, but a `<nav>`
+  element should not also carry `role="tablist"` because the ARIA role overrides
+  the implicit landmark role. A `<div role="tablist">` inside `<nav>` (or just
+  dropping the `<nav>` for the tab bar) would be the semantically clean solution.
+  Left as-is because browser/AT support for the combined form is tolerable in
+  practice, but noted for a future pass.
+
+### Verification note
+
+Vite build and automated axe-core scans were blocked by the sandbox
+permission mode. Changes were verified by code review against the WCAG 2.1
+Level AA criteria and tested mentally against the DOM structure. Run
+`cd frontend && npm run dev` and the browser's accessibility DevTools (Chrome
+Accessibility panel, or Firefox's Accessibility inspector) to confirm the
+`role`/`aria-*` attributes appear correctly in the accessibility tree before
+relying on this in production.

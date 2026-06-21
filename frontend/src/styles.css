@@ -20,7 +20,7 @@
   --text: #e6edf3;
   --text-2: #c9d1d9;
   --text-muted: #8b949e;
-  --text-faint: #6e7681;
+  --text-faint: #848d97;
 }
 
 /* Night mode — extra-dim, amber-shifted palette for late-night viewing.
@@ -39,7 +39,7 @@
   --text: #d4c4a4;
   --text-2: #b8a882;
   --text-muted: #7a6e56;
-  --text-faint: #5a5040;
+  --text-faint: #706555;
 }
 
 /* Night-mode softened accent badges — dark tints already read on night
@@ -428,6 +428,12 @@ h2 {
 .seg.active {
   outline: 2px solid #fff;
   outline-offset: -2px;
+}
+
+.seg:focus-visible {
+  outline: 3px solid #58a6ff;
+  outline-offset: 1px;
+  z-index: 1;
 }
 
 .seg.free {
@@ -1574,6 +1580,12 @@ h2 {
 
 .top-msg-row:last-child {
   border-bottom: none;
+}
+
+.top-msg-row:focus-visible {
+  outline: 2px solid #58a6ff;
+  outline-offset: -2px;
+  border-radius: 4px;
 }
 
 .top-msg-num {

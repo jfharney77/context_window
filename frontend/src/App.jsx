@@ -746,9 +746,13 @@ export default function App() {
         </button>
       </header>
 
-      <nav className="tabs">
+      <nav className="tabs" role="tablist" aria-label="Main sections">
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'analyzer'}
+          aria-controls="panel-analyzer"
+          id="tab-analyzer"
           className={`tab ${tab === 'analyzer' ? 'active' : ''}`}
           onClick={() => setTab('analyzer')}
         >
@@ -756,6 +760,10 @@ export default function App() {
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'live'}
+          aria-controls="panel-live"
+          id="tab-live"
           className={`tab ${tab === 'live' ? 'active' : ''}`}
           onClick={() => setTab('live')}
         >
@@ -763,6 +771,10 @@ export default function App() {
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'diff'}
+          aria-controls="panel-diff"
+          id="tab-diff"
           className={`tab ${tab === 'diff' ? 'active' : ''}`}
           onClick={() => setTab('diff')}
         >
@@ -770,6 +782,10 @@ export default function App() {
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'branches'}
+          aria-controls="panel-branches"
+          id="tab-branches"
           className={`tab ${tab === 'branches' ? 'active' : ''}`}
           onClick={() => setTab('branches')}
         >
@@ -777,6 +793,10 @@ export default function App() {
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'models'}
+          aria-controls="panel-models"
+          id="tab-models"
           className={`tab ${tab === 'models' ? 'active' : ''}`}
           onClick={() => setTab('models')}
         >
@@ -784,16 +804,16 @@ export default function App() {
         </button>
       </nav>
 
-      {tab === 'live' && <LiveMonitor onFreeze={freezeFromLive} />}
+      {tab === 'live' && <div id="panel-live" role="tabpanel" aria-labelledby="tab-live"><LiveMonitor onFreeze={freezeFromLive} /></div>}
 
-      {tab === 'diff' && <DiffView />}
+      {tab === 'diff' && <div id="panel-diff" role="tabpanel" aria-labelledby="tab-diff"><DiffView /></div>}
 
-      {tab === 'branches' && <BranchCompare />}
+      {tab === 'branches' && <div id="panel-branches" role="tabpanel" aria-labelledby="tab-branches"><BranchCompare /></div>}
 
-      {tab === 'models' && <ModelCompare />}
+      {tab === 'models' && <div id="panel-models" role="tabpanel" aria-labelledby="tab-models"><ModelCompare /></div>}
 
       {tab === 'analyzer' && (
-        <>
+        <div id="panel-analyzer" role="tabpanel" aria-labelledby="tab-analyzer">
           <form
             className="loader"
             onSubmit={(e) => {
@@ -938,7 +958,7 @@ export default function App() {
             )}
           </div>
 
-          {error && <div className="error">{error}</div>}
+          {error && <div className="error" role="alert">{error}</div>}
 
           {state && (
             <>
@@ -1016,20 +1036,28 @@ export default function App() {
                     <div
                       key={m.index}
                       className="top-msg-row"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Message ${m.index}, ${m.role}${m.tool_name ? `, ${m.tool_name}` : ''}, ${m.tokens.toLocaleString()} tokens`}
                       onClick={() => select(m)}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(m) } }}
                       style={{ cursor: 'pointer' }}
                     >
-                      <span className="top-msg-num">#{m.index}</span>
-                      <span className="top-msg-role">{m.role}{m.tool_name ? ` · ${m.tool_name}` : ''}</span>
-                      <span className="top-msg-tokens">{m.tokens.toLocaleString()} tok</span>
-                      <span className="top-msg-preview">{m.preview?.slice(0, 80)}</span>
+                      <span className="top-msg-num" aria-hidden="true">#{m.index}</span>
+                      <span className="top-msg-role" aria-hidden="true">{m.role}{m.tool_name ? ` · ${m.tool_name}` : ''}</span>
+                      <span className="top-msg-tokens" aria-hidden="true">{m.tokens.toLocaleString()} tok</span>
+                      <span className="top-msg-preview" aria-hidden="true">{m.preview?.slice(0, 80)}</span>
                     </div>
                   ))}
                 </section>
               )}
 
               {alarmFired && (
-                <div className={`alarm-banner${state.pct_used >= alarmPct ? ' alarm-active' : ''}`}>
+                <div
+                  className={`alarm-banner${state.pct_used >= alarmPct ? ' alarm-active' : ''}`}
+                  role="alert"
+                  aria-live="assertive"
+                >
                   ⚠️ Context budget alarm: {state.pct_used}% used (threshold {alarmPct}%)
                   <button className="ghost alarm-dismiss" onClick={() => setAlarmFired(false)}>Dismiss</button>
                 </div>
@@ -1179,9 +1207,20 @@ export default function App() {
               />
 
               {editingAnnotation !== null && (
-                <div className="annotation-modal-overlay" onClick={() => setEditingAnnotation(null)}>
-                  <div className="annotation-modal" onClick={(e) => e.stopPropagation()}>
-                    <h4>📝 Note for message #{editingAnnotation}</h4>
+                <div
+                  className="annotation-modal-overlay"
+                  role="presentation"
+                  onClick={() => setEditingAnnotation(null)}
+                  onKeyDown={(e) => { if (e.key === 'Escape') setEditingAnnotation(null) }}
+                >
+                  <div
+                    className="annotation-modal"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="annotation-modal-title"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <h4 id="annotation-modal-title">📝 Note for message #{editingAnnotation}</h4>
                     {annotationsSidecarPath ? (
                       <div className="annotation-sidecar-badge" title={annotationsSidecarPath}>
                         💾 Saved to file — shared with other reviewers
@@ -1239,7 +1278,7 @@ export default function App() {
               )}
             </>
           )}
-        </>
+        </div>
       )}
     </div>
   )

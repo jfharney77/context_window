@@ -48,7 +48,8 @@ export default function ContextBar({ state, selected, onSelect, roleTheme, annot
       <h2>Context window layout</h2>
       <p className="hint">
         Each block is one message, in the order it sits in the context. Width = token share.
-        Click to drill down, double-click to annotate, or use <kbd>←</kbd>/<kbd>→</kbd> to step.
+        Click or <kbd>Enter</kbd> to drill down, double-click or <kbd>F2</kbd> to annotate,
+        or use <kbd>←</kbd>/<kbd>→</kbd> to step.
         Annotated blocks show a small dot.
       </p>
       {state.tokenizer_approximate && (
@@ -68,7 +69,7 @@ export default function ContextBar({ state, selected, onSelect, roleTheme, annot
           estimated from the {state.tokenizer_approximate ? 'approximate ' : ''}tokenizer.
         </div>
       )}
-      <div className="bar">
+      <div className="bar" role="group" aria-label="Context window segments">
         {state.messages.map((m) => {
           const info = densityData?.byIndex[m.index]
           const base = catColor(m.category)
@@ -78,17 +79,26 @@ export default function ContextBar({ state, selected, onSelect, roleTheme, annot
             ? `linear-gradient(to bottom, ${base} 60%, ${heatColor(info.frac)} 60%)`
             : base
           const densityHint = info
-            ? `\nDensity: ${info.density.toFixed(3)} tok/char`
+            ? `; density ${info.density.toFixed(3)} tok/char`
             : ''
           const hasNote = Boolean(annotations[m.index])
+          const label = `Message ${m.index}, ${m.role}${m.tool_name ? ` (${m.tool_name})` : ''}, ${fmt(m.tokens)} tokens${densityHint}${hasNote ? ', has note' : ''}${selected?.index === m.index ? ', selected' : ''}`
           return (
             <div
               key={m.index}
+              role="button"
               className={`seg ${selected?.index === m.index ? 'active' : ''}${hasNote ? ' seg-annotated' : ''}`}
               style={{ width: segWidth(m.tokens, window_), background: bg }}
-              title={`#${m.index} ${m.role}${m.tool_name ? ` (${m.tool_name})` : ''} — ${fmt(m.tokens)} tokens${densityHint}\n${m.preview}${hasNote ? `\n📝 ${annotations[m.index]}` : ''}`}
+              title={`#${m.index} ${m.role}${m.tool_name ? ` (${m.tool_name})` : ''} — ${fmt(m.tokens)} tokens${densityHint ? densityHint.replace('; density', '\nDensity:') : ''}\n${m.preview}${hasNote ? `\n📝 ${annotations[m.index]}` : ''}`}
+              aria-label={label}
+              aria-pressed={selected?.index === m.index}
+              tabIndex={0}
               onClick={() => onSelect(m)}
               onDoubleClick={onAnnotate ? (e) => { e.stopPropagation(); onAnnotate(m.index) } : undefined}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(m) }
+                if (e.key === 'F2' && onAnnotate) { e.preventDefault(); onAnnotate(m.index) }
+              }}
             >
               {hasNote && <span className="seg-note-dot" aria-hidden="true" />}
             </div>
@@ -96,6 +106,7 @@ export default function ContextBar({ state, selected, onSelect, roleTheme, annot
         })}
         <div
           className="seg free"
+          aria-label={`Free space, ${fmt(state.free_tokens)} tokens`}
           style={{ width: segWidth(state.free_tokens, window_), background: catColor('free') }}
           title={`Free space — ${fmt(state.free_tokens)} tokens`}
         />
@@ -107,7 +118,7 @@ export default function ContextBar({ state, selected, onSelect, roleTheme, annot
           if (!total) return null
           return (
             <span key={cat} className="legend-item" title={meta.tooltip}>
-              <span className="swatch" style={{ background: catColor(cat) }} />
+              <span className="swatch" style={{ background: catColor(cat) }} aria-hidden="true" />
               {meta.label}: {fmt(total)}
             </span>
           )
