@@ -1303,3 +1303,63 @@ approaching overflow.
   would be a natural follow-up.
 - Build not run here (sandbox blocked `vite build`); changes are minimal valid
   JSX plus three plain CSS color rules.
+
+---
+
+# Improvements: token density heatmap overlay
+
+## Summary
+
+Added a **Token density heatmap** to the Analyzer that surfaces *which message
+regions consume the most tokens per character of text*. Existing views (Token
+velocity, Timeline scrubber, Top messages) all rank by **total tokens** — that
+finds big messages, but not *inefficient* ones. A short message of CJK text,
+dense punctuation/code, or a base64 blob can cost 3–4× more tokens per character
+than ordinary English prose, burning budget out of proportion to how much it
+"looks like" in the transcript. The heatmap makes that ratio visible at a glance
+so those regions become obvious rewrite/externalize/trim candidates.
+
+## What changed
+
+- **`frontend/src/components/TokenDensityHeatmap.jsx`** (new) — a horizontal
+  strip where each cell is one message: **width ∝ its character count** (so it
+  reads as a "region" of the transcript) and **color ∝ its density**
+  (`tokens / char_count`) on a green→amber→red HSL ramp. A wide red cell — a lot
+  of dense text — is therefore the eye-catching, budget-dominant region.
+  - Density is normalized across the loaded conversation's observed
+    `[min, max]` so the heatmap always has contrast (when every message has the
+    same density the strip parks mid-scale instead of going fully saturated).
+  - Hover/focus a cell for a readout: `tok/char`, the inverse `chars/token`
+    (the more intuitive reading), and the raw `tokens over chars`. Click a cell
+    (or the "densest is #N" link) to open that message in the existing
+    drill-down — it reuses App's `select`, so the Tokens/Text view works
+    unchanged.
+  - The idle readout shows the conversation's **character-weighted average**
+    density (not the unweighted mean of per-message ratios, which one tiny dense
+    message would skew) and a jump-to-densest shortcut.
+  - Fully keyboard-accessible (cells are `<button>`s with `aria-label`s and a
+    focus ring) and uses `role="list"`/`listitem`.
+- **`frontend/src/App.jsx`** — import the component and render it on the Analyzer
+  tab directly under `ContextBar`, fed `displayMessages` (so it honors the
+  redactor/replay views) and the shared `selected`/`select` wiring.
+- **`frontend/src/styles.css`** — `.density-*` rules matching the existing
+  `.scrubber-*` panel idiom (CSS variables, surface/border, monospace readouts),
+  including a gradient legend bar whose stops mirror the JS `heatColor` ramp.
+
+## Why no backend change
+
+Every message summary already carries `tokens` and `char_count` (set in both
+`_build_summary` and the streaming loader), so density is just their ratio —
+computed client-side with no extra endpoint or round-trip. The overlay works
+identically for path loads, uploads, and progressive SSE loads.
+
+## Scope / what remains
+
+- Density is per-message; a sub-message (per-paragraph or per-token-run)
+  heatmap would localize a hot span *inside* a long message, but needs the
+  token offsets the drill-down endpoint already has — a natural follow-up.
+- The ramp normalizes to the loaded run's range (relative heat). An optional
+  absolute scale (e.g. anchored at 0.25 tok/char ≈ typical English) could make
+  densities comparable across different loaded runs.
+- Build not run here (sandbox blocked `vite build`); the change is minimal valid
+  JSX plus plain CSS, mirroring the existing TimelineScrubber component/styles.

@@ -18,6 +18,7 @@ import RedactorPanel, { useRedactor } from './components/RedactorPanel'
 import ToolCallGraph from './components/ToolCallGraph'
 import RetryPlanner from './components/RetryPlanner'
 import RangeCompare from './components/RangeCompare'
+import TokenDensityHeatmap from './components/TokenDensityHeatmap'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
@@ -963,6 +964,12 @@ export default function App() {
               />
 
               <ContextBar state={displayState} selected={selected} onSelect={select} roleTheme={roleTheme} />
+
+              <TokenDensityHeatmap
+                messages={displayMessages}
+                selected={selected}
+                onSelect={select}
+              />
 
               <CompactionPreview preview={preview} />
 
