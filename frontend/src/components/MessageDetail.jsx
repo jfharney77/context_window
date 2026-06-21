@@ -92,9 +92,15 @@ export default function MessageDetail({ selected, detail, showTokens, onToggleTo
         {selected.tool_name ? ` (${selected.tool_name})` : ''}
       </h2>
       <p className="hint">
-        {fmt(selected.tokens)} tokens · {fmt(selected.char_count)} chars · occupies positions{' '}
+        {fmt(selected.tokens)} tokens{selected.estimated ? ' (estimated)' : ''} ·{' '}
+        {fmt(selected.char_count)} chars · occupies positions{' '}
         {fmt(selected.start)}–{fmt(selected.start + selected.tokens)} of the window
       </p>
+      {selected.estimated && (
+        <p className="hint" title="No per-message token count in the state file; counted with the local tokenizer.">
+          ⚠ Token count estimated — not provided by the state file.
+        </p>
+      )}
       {detail ? (
         <>
           <div className="toggle">

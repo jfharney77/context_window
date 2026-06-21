@@ -1741,3 +1741,62 @@ Helper infrastructure:
   changes follow the established endpoint/component/test conventions and were
   verified by code review. Run `cd backend && .venv/bin/python -m pytest -q` and
   `cd frontend && npx vite build` once the environment permits.
+
+# [Robustness] Missing-token alerts — warn on estimated token counts
+
+## What it does
+
+A state.json may or may not carry the exporter's own per-message token counts.
+When it doesn't, the app counts tokens with its local tokenizer — which is only
+an estimate, and for models without a public local tokenizer (Claude, Gemini)
+a *doubly* approximate one. Previously this fallback was silent: every count
+looked equally authoritative. Now the app prefers a file-provided count when
+present, and clearly flags the messages it had to estimate.
+
+## Backend (`backend/main.py`)
+
+- New `authoritative_tokens(msg)` helper: returns a trusted per-message count
+  from the file, or `None` to signal "estimate this one." It checks, in priority
+  order, `token_count`, `tokens`, then `usage_metadata.total_tokens` /
+  `usage.total_tokens`. Only a non-negative whole number counts (bools and
+  malformed values are ignored), so a junk field silently falls back to
+  estimation rather than skewing the running total.
+- Both summary builders (`_build_summary` and the streaming
+  `_build_summary_streaming`) now call it: when a count is present it's used
+  verbatim and the message is marked `estimated: false`; otherwise the local
+  tokenizer count is used and `estimated: true`. The per-message `_MSG_CACHE`
+  entry now carries `estimated` too, so cached reloads stay consistent.
+- Each per-message entry gains an `estimated` boolean. The summary gains
+  `estimated_message_count`, `message_count`, and `missing_token_counts`
+  (true when any message was estimated). These flow through `/api/load`, the
+  streaming `complete` event, and the file-watch recompute unchanged.
+
+## Frontend
+
+- `ContextBar.jsx`: a second warning badge (reusing the existing `.approx-badge`
+  style) appears when `missing_token_counts` is set — e.g. "⚠ 3 of 12 messages
+  had no token count in the file — estimated from the approximate tokenizer."
+  It sits alongside, and composes with, the existing approximate-tokenizer badge.
+- `MessageDetail.jsx`: an estimated message shows "(estimated)" next to its token
+  count plus a one-line hint, so the per-message drill-down is honest about where
+  the number came from.
+
+## Tests (`backend/test_main.py`)
+
+New cases cover: all-missing files flagged + every message estimated; an
+authoritative `token_count` trusted verbatim and not flagged; a mixed file where
+only the missing message is counted as estimated; a malformed `token_count`
+falling back to an estimate; and the streaming endpoint reporting the same flags
+in its `complete` event.
+
+## What remains / known limits
+
+- `authoritative_tokens` trusts the file's count as the message's full context
+  contribution. If an exporter recorded only *input* or only *output* tokens for
+  a turn, that asymmetry isn't detected — it's taken at face value.
+- The estimated-vs-authoritative distinction isn't surfaced in the density
+  heatmap or velocity views, which still treat all `tokens` uniformly.
+- `python`/`pytest` and the Vite build are blocked by the environment's sandbox;
+  the changes follow the established endpoint/component/test conventions and were
+  verified by code review. Run `cd backend && .venv/bin/python -m pytest -q` and
+  `cd frontend && npx vite build` once the environment permits.

@@ -505,6 +505,31 @@ def message_text(msg: dict) -> str:
     return "\n".join(p for p in parts if p)
 
 
+def authoritative_tokens(msg: dict) -> int | None:
+    """Return the file's own per-message token count, or None to estimate.
+
+    A state file may carry the exporter's authoritative count for a message —
+    e.g. the provider's reported usage — which is exact for the real model even
+    when we only have an approximate local tokenizer. We trust that count over
+    our own when it's present. Conventional field names are checked in priority
+    order; anything that isn't a non-negative whole number is ignored so a
+    malformed field silently falls back to estimation rather than skewing totals.
+    """
+    candidates = [msg.get("token_count"), msg.get("tokens")]
+    for usage_key in ("usage_metadata", "usage"):
+        u = msg.get(usage_key)
+        if isinstance(u, dict):
+            candidates.append(u.get("total_tokens"))
+    for c in candidates:
+        if isinstance(c, bool):  # bool is an int subclass — never a token count
+            continue
+        if isinstance(c, int) and c >= 0:
+            return c
+        if isinstance(c, float) and c.is_integer() and c >= 0:
+            return int(c)
+    return None
+
+
 def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
     """Validate + tokenize a parsed state.json without touching global state.
 
@@ -528,6 +553,7 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
     summaries = []
     totals: dict[str, int] = {}
     running = 0
+    estimated_count = 0
 
     for i, msg in enumerate(raw["messages"]):
         h = _msg_hash(msg, tok.name)
@@ -537,19 +563,25 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
             text = cached["text"]
             n = cached["tokens"]
             cat = cached["category"]
+            estimated = cached["estimated"]
         else:
             text = message_text(msg)
-            n = count_tokens(text, tok)
+            auth = authoritative_tokens(msg)
+            estimated = auth is None
+            n = auth if auth is not None else count_tokens(text, tok)
             cat = categorize(msg)
             entry_cached = {
                 "tokens": n, "category": cat, "text": text,
                 "preview": text[:200], "char_count": len(text),
+                "estimated": estimated,
             }
             if len(_MSG_CACHE) >= _MSG_CACHE_MAX:
                 evict = list(_MSG_CACHE)[: _MSG_CACHE_MAX // 4]
                 for k in evict:
                     del _MSG_CACHE[k]
             _MSG_CACHE[h] = entry_cached
+        if estimated:
+            estimated_count += 1
         totals[cat] = totals.get(cat, 0) + n
         entry = {
             "index": i,
@@ -558,6 +590,7 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
             "tool_name": msg.get("tool_name"),
             "tool_calls": msg.get("tool_calls"),
             "tokens": n,
+            "estimated": estimated,
             "start": running,
             "delta": n,  # tokens this message adds (for delta chip in UI)
             "preview": text[:200],
@@ -579,6 +612,9 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
         "totals_by_category": totals,
         "tokenizer": tok.name,
         "tokenizer_approximate": tok.approximate,
+        "estimated_message_count": estimated_count,
+        "message_count": len(summaries),
+        "missing_token_counts": estimated_count > 0,
         "messages": summaries,
     }
     return summary, full_messages, tok
@@ -634,11 +670,16 @@ def _build_summary_streaming(raw, session: "Session"):
     summaries = []
     totals: dict[str, int] = {}
     running = 0
+    estimated_count = 0
     batch: list[dict] = []
     for i, msg in enumerate(msgs):
         text = message_text(msg)
-        n = count_tokens(text, tok)
+        auth = authoritative_tokens(msg)
+        estimated = auth is None
+        n = auth if auth is not None else count_tokens(text, tok)
         cat = categorize(msg)
+        if estimated:
+            estimated_count += 1
         totals[cat] = totals.get(cat, 0) + n
         entry = {
             "index": i,
@@ -647,6 +688,7 @@ def _build_summary_streaming(raw, session: "Session"):
             "tool_name": msg.get("tool_name"),
             "tool_calls": msg.get("tool_calls"),
             "tokens": n,
+            "estimated": estimated,
             "start": running,
             "preview": text[:200],
             "char_count": len(text),
@@ -677,6 +719,9 @@ def _build_summary_streaming(raw, session: "Session"):
         "totals_by_category": totals,
         "tokenizer": tok.name,
         "tokenizer_approximate": tok.approximate,
+        "estimated_message_count": estimated_count,
+        "message_count": len(summaries),
+        "missing_token_counts": estimated_count > 0,
         "messages": summaries,
     }
     # Commit to the session (like `_ingest_state`) only after a clean pass, so

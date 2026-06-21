@@ -155,6 +155,86 @@ def test_valid_message_with_tool_calls_still_loads(client, tmp_path):
     assert body["used_tokens"] > 0
 
 
+# --- authoritative vs. estimated token counts ------------------------------
+
+def test_missing_token_counts_flagged_and_estimated(client, tmp_path):
+    # No per-message count in the file -> every message estimated, file flagged.
+    r = load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "human", "content": "hello there"},
+            {"role": "ai", "content": "hi"},
+        ],
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["missing_token_counts"] is True
+    assert body["estimated_message_count"] == 2
+    assert body["message_count"] == 2
+    assert all(m["estimated"] for m in body["messages"])
+
+
+def test_authoritative_token_count_trusted_over_estimate(client, tmp_path):
+    # A file-provided token_count is used verbatim and not flagged as estimated.
+    r = load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [{"role": "human", "content": "hello there", "token_count": 999}],
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["messages"][0]["tokens"] == 999
+    assert body["messages"][0]["estimated"] is False
+    assert body["missing_token_counts"] is False
+    assert body["estimated_message_count"] == 0
+    assert body["used_tokens"] == 999
+
+
+def test_mixed_token_sources_count_only_missing(client, tmp_path):
+    # Mixed file: usage metadata on one, nothing on the other.
+    r = load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "human", "content": "x", "usage": {"total_tokens": 12}},
+            {"role": "ai", "content": "y"},
+        ],
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["estimated_message_count"] == 1
+    assert body["missing_token_counts"] is True
+    assert body["messages"][0]["estimated"] is False
+    assert body["messages"][0]["tokens"] == 12
+    assert body["messages"][1]["estimated"] is True
+
+
+def test_malformed_token_count_falls_back_to_estimate(client, tmp_path):
+    # A non-numeric token_count is ignored rather than corrupting totals.
+    r = load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [{"role": "human", "content": "hello", "token_count": "lots"}],
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["messages"][0]["estimated"] is True
+    assert body["messages"][0]["tokens"] > 0
+
+
+def test_stream_reports_estimated_flags(client, tmp_path):
+    path = write_state(tmp_path, {
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "human", "content": "x", "token_count": 5},
+            {"role": "ai", "content": "y"},
+        ],
+    })
+    r = client.get("/api/load_stream", params={"path": path})
+    assert r.status_code == 200
+    events = _parse_sse(r.text)
+    complete = [e for e in events if e["type"] == "complete"][0]
+    assert complete["estimated_message_count"] == 1
+    assert complete["missing_token_counts"] is True
+
+
 # --- progressive (streaming) load ------------------------------------------
 
 def _parse_sse(text):

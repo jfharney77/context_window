@@ -57,6 +57,17 @@ export default function ContextBar({ state, selected, onSelect, roleTheme, annot
           tokenizer, so sizes are estimates.
         </div>
       )}
+      {state.missing_token_counts && (
+        <div
+          className="approx-badge"
+          title="The loaded state file did not carry per-message token counts (token_count / tokens / usage), so they were estimated locally."
+        >
+          ⚠ {state.estimated_message_count}
+          {state.message_count ? ` of ${state.message_count}` : ''} message
+          {state.estimated_message_count === 1 ? '' : 's'} had no token count in the file —
+          estimated from the {state.tokenizer_approximate ? 'approximate ' : ''}tokenizer.
+        </div>
+      )}
       <div className="bar">
         {state.messages.map((m) => {
           const info = densityData?.byIndex[m.index]
