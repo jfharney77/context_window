@@ -1418,3 +1418,65 @@ markup. No backend change — everything the figure needs is already in `state`.
 - Build not run here (sandbox blocked `vite build`/`node`); the change is minimal
   valid JSX + plain CSS, reusing the shared `CATEGORY_META`/`fmt` helpers and the
   existing `export-btn` styling idiom.
+
+---
+
+# [Polish] Token density heatmap overlay — enhancements
+
+## Summary
+
+Two improvements to the density views first added in commit `44c2ef9`:
+
+### 1. Density overlay on the context bar (`ContextBar.jsx`)
+
+Added a **"Density overlay"** toggle to the context-window layout section. When
+checked, each segment in the main bar is split: the top 60% keeps its category
+color and the bottom 40% is colored by that message's token density on the same
+green→amber→red ramp used by the standalone heatmap. The two views are now directly
+connected — hovering the same column in the main bar reveals both *how many tokens*
+(width) and *how efficiently* (bottom strip color) that message uses the tokenizer.
+
+A range legend (`0.XX tok/char (low) → 0.XX tok/char (high)`) and the green→red
+gradient ramp appear beside the toggle once it's active.
+
+**Why this matters:** The original standalone heatmap uses char-proportional widths
+(showing *which text regions* are dense). The overlay uses token-proportional widths
+(the same columns as the main bar), so a wide red bottom strip immediately flags a
+segment that is both *large* and *expensive per character* — the prime rewrite target.
+The two views are complementary.
+
+**Changes:** `frontend/src/components/ContextBar.jsx` (added `useState`/`useMemo`,
+`heatColor` helper, density computation, gradient background, toggle+legend row),
+`frontend/src/styles.css` (`.density-overlay-controls`, `.density-overlay-toggle`,
+`.density-overlay-scale`, `.density-overlay-ramp`, `.density-overlay-range`).
+
+### 2. Absolute scale toggle on the standalone heatmap (`TokenDensityHeatmap.jsx`)
+
+Added an **"Absolute scale"** checkbox to the standalone char-proportional heatmap.
+By default the color ramp normalizes to the loaded run's own [min, max] — every run
+has contrast but density numbers aren't comparable across different state files. With
+absolute scale enabled the ramp is anchored at 0–1.0 tok/char, so:
+
+- green ≈ 0.25 tok/char — typical English prose
+- amber ≈ 0.5 tok/char — dense code or mixed scripts
+- red ≈ 1.0+ tok/char — CJK, symbols, or base64 blobs
+
+The scale legend endpoints update to `0 tok/char` / `≥1.0 tok/char` when absolute
+is active, and the toggle sits in a new `.density-scale-row` flex container beside
+the existing gradient legend bar.
+
+**Changes:** `frontend/src/components/TokenDensityHeatmap.jsx` (added
+`absoluteScale` state, `absFrac` helper, `ABS_MAX` constant, updated subtitle, new
+`density-scale-row` wrapper, `density-abs-toggle`),
+`frontend/src/styles.css` (`.density-scale-row`, `.density-abs-toggle`,
+`.density-scale-row .density-scale` override).
+
+## What remains
+
+- Sub-message heatmap: localizing density to paragraphs or token runs *inside* a
+  long message would require the token offsets already present in
+  `/api/message/{i}` — a natural follow-up.
+- The overlay's 60/40 split is hardcoded; a compact variant (e.g., 80/20) could
+  work better for very short messages.
+- Build not run here (sandbox blocked `vite build`); changes follow the existing
+  component/CSS conventions and introduce no new dependencies.

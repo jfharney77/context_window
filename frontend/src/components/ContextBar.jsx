@@ -1,13 +1,47 @@
+import { useState, useMemo } from 'react'
 import { CATEGORY_META, fmt, segWidth } from '../shared'
+
+// Green (cheap) → amber → red (dense) on a 0..1 normalized scale.
+// Mirrors the standalone TokenDensityHeatmap ramp so both views use the same
+// color language.
+function heatColor(frac) {
+  const f = Math.max(0, Math.min(1, frac))
+  return `hsl(${140 - f * 140}, 70%, 45%)`
+}
 
 // The full-window bar: one block per message (width = token share) plus the
 // trailing free space, with a per-category legend underneath.
+//
+// When the "density overlay" toggle is on, each segment also shows a bottom
+// strip colored by token density (tokens ÷ chars). The strip uses the same
+// token-proportional widths as the main bar, so a wide red strip means "a lot
+// of tokens AND expensive per character" — the prime rewrite target. This is
+// the complement of the standalone TokenDensityHeatmap below (which uses
+// char-proportional widths to show which text regions are dense).
 export default function ContextBar({ state, selected, onSelect, roleTheme }) {
+  const [showDensity, setShowDensity] = useState(false)
   const window_ = state.context_window_tokens ?? 0
 
   function catColor(cat) {
     return (roleTheme && roleTheme[cat]) || CATEGORY_META[cat]?.color || '#6b7280'
   }
+
+  // Per-message density info, computed only when the overlay is active.
+  const densityData = useMemo(() => {
+    if (!showDensity) return null
+    const msgs = state.messages.filter((m) => (m.char_count || 0) > 0)
+    if (!msgs.length) return null
+    const densities = msgs.map((m) => m.tokens / m.char_count)
+    const min = Math.min(...densities)
+    const max = Math.max(...densities)
+    const span = max - min
+    const byIndex = {}
+    msgs.forEach((m) => {
+      const d = m.tokens / m.char_count
+      byIndex[m.index] = { density: d, frac: span > 0 ? (d - min) / span : 0.5 }
+    })
+    return { byIndex, min, max }
+  }, [showDensity, state.messages])
 
   return (
     <section className="bar-section">
@@ -23,15 +57,27 @@ export default function ContextBar({ state, selected, onSelect, roleTheme }) {
         </div>
       )}
       <div className="bar">
-        {state.messages.map((m) => (
-          <div
-            key={m.index}
-            className={`seg ${selected?.index === m.index ? 'active' : ''}`}
-            style={{ width: segWidth(m.tokens, window_), background: catColor(m.category) }}
-            title={`#${m.index} ${m.role}${m.tool_name ? ` (${m.tool_name})` : ''} — ${fmt(m.tokens)} tokens\n${m.preview}`}
-            onClick={() => onSelect(m)}
-          />
-        ))}
+        {state.messages.map((m) => {
+          const info = densityData?.byIndex[m.index]
+          const base = catColor(m.category)
+          // Overlay: top 60% = category colour, bottom 40% = density heat colour.
+          // Only applied when overlay is on AND the message has char_count data.
+          const bg = info
+            ? `linear-gradient(to bottom, ${base} 60%, ${heatColor(info.frac)} 60%)`
+            : base
+          const densityHint = info
+            ? `\nDensity: ${info.density.toFixed(3)} tok/char`
+            : ''
+          return (
+            <div
+              key={m.index}
+              className={`seg ${selected?.index === m.index ? 'active' : ''}`}
+              style={{ width: segWidth(m.tokens, window_), background: bg }}
+              title={`#${m.index} ${m.role}${m.tool_name ? ` (${m.tool_name})` : ''} — ${fmt(m.tokens)} tokens${densityHint}\n${m.preview}`}
+              onClick={() => onSelect(m)}
+            />
+          )
+        })}
         <div
           className="seg free"
           style={{ width: segWidth(state.free_tokens, window_), background: catColor('free') }}
@@ -50,6 +96,25 @@ export default function ContextBar({ state, selected, onSelect, roleTheme }) {
             </span>
           )
         })}
+      </div>
+
+      <div className="density-overlay-controls">
+        <label className="density-overlay-toggle">
+          <input
+            type="checkbox"
+            checked={showDensity}
+            onChange={(e) => setShowDensity(e.target.checked)}
+          />
+          {' '}Density overlay
+        </label>
+        {densityData && (
+          <span className="density-overlay-scale" aria-label="Density range">
+            <span className="density-overlay-ramp" aria-hidden="true" />
+            <span className="density-overlay-range">
+              {densityData.min.toFixed(2)} tok/char (low) → {densityData.max.toFixed(2)} tok/char (high)
+            </span>
+          </span>
+        )}
       </div>
     </section>
   )

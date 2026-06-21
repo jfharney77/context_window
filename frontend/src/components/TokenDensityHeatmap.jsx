@@ -13,6 +13,13 @@ import { fmt } from '../shared'
 //
 // Frontend-only: each message summary already carries `tokens` and `char_count`,
 // so density is just their ratio — no backend round-trip.
+//
+// Two scale modes:
+//   relative (default) — normalizes to the run's own [min, max] so the strip
+//     always has contrast regardless of how dense the overall run is.
+//   absolute — anchors at 0–1.0 tok/char so strips from different runs are
+//     directly comparable. Reference points: ~0.25 = typical English prose,
+//     ~0.40 = dense code, ~0.67 = CJK, ~1.0+ = symbol/base64.
 
 // Tokens/char to characters/token, the more intuitive reading ("~3.8 chars
 // make one token"). Guards the divide-by-zero on an all-symbol message.
@@ -25,12 +32,19 @@ function charsPerToken(density) {
 // palette used elsewhere but as a continuous HSL ramp.
 function heatColor(frac) {
   const f = Math.max(0, Math.min(1, frac))
-  const hue = 140 - f * 140 // 140 (green) → 0 (red)
-  return `hsl(${hue}, 70%, 45%)`
+  return `hsl(${140 - f * 140}, 70%, 45%)`
+}
+
+// Absolute scale: 0 tok/char → green, 0.5 tok/char → amber, 1.0+ tok/char → red.
+// This matches real-world ranges: English ~0.25, CJK ~0.67, symbol/blob ~1.0+.
+const ABS_MAX = 1.0
+function absFrac(density) {
+  return Math.min(density / ABS_MAX, 1)
 }
 
 export default function TokenDensityHeatmap({ messages, selected, onSelect }) {
   const [hoverIdx, setHoverIdx] = useState(null) // array position under the cursor
+  const [absoluteScale, setAbsoluteScale] = useState(false)
 
   // Only messages with actual text have a defined density; a zero-char entry
   // (e.g. an empty assistant turn) is dropped from the strip rather than shown
@@ -62,21 +76,28 @@ export default function TokenDensityHeatmap({ messages, selected, onSelect }) {
 
   const { min, max, avg, densest } = stats
   const span = max - min
-  // Normalize each density into 0..1 for the heat ramp. When every message has
-  // the same density (span 0) park everything mid-scale so the strip isn't a
-  // single saturated colour.
-  const fracOf = (d) => (span > 0 ? (d - min) / span : 0.5)
+
+  // Map a density to a 0..1 heat fraction under the active scale mode.
+  const fracOf = absoluteScale
+    ? absFrac
+    : (d) => (span > 0 ? (d - min) / span : 0.5)
 
   const cursorPos = hoverIdx ?? (
     selected ? cells.findIndex((c) => c.index === selected.index) : -1
   )
   const cursor = cursorPos >= 0 ? cells[cursorPos] : null
 
+  // Scale legend endpoints depend on mode.
+  const scaleLo = absoluteScale ? '0 tok/char' : `${min.toFixed(2)} tok/char`
+  const scaleHi = absoluteScale ? `≥${ABS_MAX} tok/char` : `${max.toFixed(2)} tok/char`
+
   return (
     <section className="density-section">
       <h3 className="density-title">
         Token density heatmap
-        <span className="density-sub">tokens per character — hotter = more tokens per character of text</span>
+        <span className="density-sub">
+          width = chars · color = tok/char — hotter = more tokens per character of text
+        </span>
       </h3>
 
       <div className="density-strip" role="list" aria-label="Per-message token density">
@@ -105,10 +126,20 @@ export default function TokenDensityHeatmap({ messages, selected, onSelect }) {
         })}
       </div>
 
-      <div className="density-scale" aria-hidden="true">
-        <span className="density-scale-label">{min.toFixed(2)} tok/char</span>
-        <div className="density-scale-bar" />
-        <span className="density-scale-label">{max.toFixed(2)} tok/char</span>
+      <div className="density-scale-row">
+        <div className="density-scale" aria-hidden="true">
+          <span className="density-scale-label">{scaleLo}</span>
+          <div className="density-scale-bar" />
+          <span className="density-scale-label">{scaleHi}</span>
+        </div>
+        <label className="density-abs-toggle" title="Anchor the color ramp at 0–1.0 tok/char so strips from different runs are comparable. Reference: ~0.25 = English prose, ~0.67 = CJK, ~1.0 = symbols/blobs.">
+          <input
+            type="checkbox"
+            checked={absoluteScale}
+            onChange={(e) => setAbsoluteScale(e.target.checked)}
+          />
+          {' '}Absolute scale
+        </label>
       </div>
 
       <div className="density-readout">

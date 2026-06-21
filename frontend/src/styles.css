@@ -2013,6 +2013,83 @@ button.primary:hover {
   color: #58a6ff;
 }
 
+/* density-scale-row: houses the scale bar + absolute-scale toggle side by side */
+.density-scale-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 6px;
+}
+
+.density-scale-row .density-scale {
+  flex: 1 1 auto;
+  margin-top: 0;
+}
+
+.density-abs-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.density-abs-toggle input[type='checkbox'] {
+  cursor: pointer;
+}
+
+/* Density overlay controls inside ContextBar */
+.density-overlay-controls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.density-overlay-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.density-overlay-toggle input[type='checkbox'] {
+  cursor: pointer;
+}
+
+.density-overlay-scale {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.density-overlay-ramp {
+  display: inline-block;
+  width: 44px;
+  height: 5px;
+  border-radius: 3px;
+  background: linear-gradient(
+    to right,
+    hsl(140, 70%, 45%),
+    hsl(70, 70%, 45%),
+    hsl(0, 70%, 45%)
+  );
+  flex-shrink: 0;
+}
+
+.density-overlay-range {
+  font-family: monospace;
+}
+
 .scrubber-labels {
   display: flex;
   justify-content: space-between;
