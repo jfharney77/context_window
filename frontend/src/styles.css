@@ -292,6 +292,25 @@ button.ghost {
   font-size: 13px;
 }
 
+/* The image-export pair shares one auto margin so the two buttons stay grouped
+   rather than each grabbing the full remaining space. */
+.meta .export-image {
+  margin-left: auto;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.meta .export-image .export-btn {
+  margin-left: 0;
+}
+
+.export-image-err {
+  font-size: 12px;
+  color: #f85149;
+}
+
 .approx-tag {
   margin-left: 6px;
   padding: 1px 6px;

@@ -19,6 +19,7 @@ import ToolCallGraph from './components/ToolCallGraph'
 import RetryPlanner from './components/RetryPlanner'
 import RangeCompare from './components/RangeCompare'
 import TokenDensityHeatmap from './components/TokenDensityHeatmap'
+import ExportImage from './components/ExportImage'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
@@ -852,6 +853,7 @@ export default function App() {
                 >
                   ⬇ Export CSV
                 </a>
+                <ExportImage state={state} roleTheme={roleTheme} />
                 {estimatedCost !== null && showCost && (
                   <span className="cost-chip" title={`$${pricePerKTok(state.model)}/1k input tokens`}>
                     ~${estimatedCost < 0.001 ? estimatedCost.toFixed(5) : estimatedCost.toFixed(4)} est. cost

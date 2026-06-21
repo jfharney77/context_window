@@ -1363,3 +1363,58 @@ identically for path loads, uploads, and progressive SSE loads.
   densities comparable across different loaded runs.
 - Build not run here (sandbox blocked `vite build`); the change is minimal valid
   JSX plus plain CSS, mirroring the existing TimelineScrubber component/styles.
+
+---
+
+# [Polish] Export to PNG/SVG — Export visualization for documentation
+
+## What
+
+Added one-click **Export SVG** and **Export PNG** buttons to the Analyzer meta
+bar, right beside the existing Markdown/CSV exports. They produce a clean,
+standalone image of the context-window layout — the token-proportional segment
+bar plus the per-category legend, captioned with the model, used/free token
+counts, percent-full, and tokenizer — suitable for dropping straight into docs,
+issues, slide decks, or PRs.
+
+## How
+
+- **`frontend/src/components/ExportImage.jsx`** (new) — renders the figure as a
+  self-contained **SVG document string** (`buildSvg(state, roleTheme)`), a pure
+  function of the loaded state:
+  - One `<rect>` per message, width token-proportional to the window (min 1px so
+    tiny messages stay visible), coloured by the *same* `roleTheme`/`CATEGORY_META`
+    palette the on-screen `ContextBar` uses — so the export matches what's shown.
+    Each segment carries an SVG `<title>` tooltip (`#idx role — N tokens`).
+  - Trailing free-space block sized to fill the bar exactly, a 0…window axis, and
+    a wrapped legend built from `CATEGORY_META` order (only non-empty categories).
+  - **SVG export** downloads that markup as-is — crisp, editable vector.
+  - **PNG export** paints the SVG onto a 2×-DPI `<canvas>` (white background,
+    `setTransform` scale) via an `<img>` loaded from an SVG blob, then
+    `canvas.toBlob('image/png')`. Dependency-free and pixel-faithful to the
+    vector; awaits image load before encoding so the canvas isn't blank.
+  - Filenames derive from the model (`context-window-<model>.svg/.png`) so a
+    batch of exports stays self-describing. Inline error text on failure.
+- **`frontend/src/App.jsx`** — import and render `<ExportImage state={state}
+  roleTheme={roleTheme} />` in the meta bar after the CSV link.
+- **`frontend/src/styles.css`** — `.export-image` groups the two buttons under a
+  single `margin-left:auto` (so they stay together rather than each grabbing the
+  remaining space), plus `.export-image-err` for the error text.
+
+## Why this approach (vs. screenshotting the DOM)
+
+Rendering the SVG straight from the state data avoids a heavyweight
+html2canvas-style dependency, sidesteps the page's dark theme / CSS-variable
+quirks, and yields a true vector (SVG) and a high-DPI raster (PNG) from the same
+markup. No backend change — everything the figure needs is already in `state`.
+
+## Scope / what remains
+
+- Exports the context-bar + legend (the headline visualization). Capturing other
+  panels (heatmap, velocity) would mean either compositing more SVG sections or
+  pulling in a DOM-snapshot library; out of scope for this slice.
+- Export width is a fixed 900px canvas; a width/scale selector could be added if
+  larger slide-resolution bitmaps are wanted (PNG is already 2×).
+- Build not run here (sandbox blocked `vite build`/`node`); the change is minimal
+  valid JSX + plain CSS, reusing the shared `CATEGORY_META`/`fmt` helpers and the
+  existing `export-btn` styling idiom.
