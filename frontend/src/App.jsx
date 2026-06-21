@@ -17,6 +17,7 @@ import ReplayControls from './components/ReplayControls'
 import RedactorPanel, { useRedactor } from './components/RedactorPanel'
 import ToolCallGraph from './components/ToolCallGraph'
 import RetryPlanner from './components/RetryPlanner'
+import RangeCompare from './components/RangeCompare'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
@@ -919,6 +920,14 @@ export default function App() {
               <ContextBar state={displayState} selected={selected} onSelect={select} roleTheme={roleTheme} />
 
               <CompactionPreview preview={preview} />
+
+              <RangeCompare
+                state={state}
+                onSelectMsg={(idx) => {
+                  const m = state.messages.find((x) => x.index === idx)
+                  if (m) select(m)
+                }}
+              />
 
               <TrimToFit state={state} />
 

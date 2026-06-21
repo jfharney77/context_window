@@ -773,3 +773,83 @@ def test_branch_compare_content_inputs(client, tmp_path):
 def test_branch_compare_requires_input(client):
     r = client.post("/api/branch_compare", json={})
     assert r.status_code == 400
+
+
+# --- /api/range_compare: compare two spans of the loaded conversation --------
+
+def _load_six(client, tmp_path):
+    """Load a 6-message conversation with distinct, growing message sizes."""
+    return load(client, tmp_path, {
+        "model": "gpt-4o",
+        "context_window_tokens": 1000,
+        "messages": [
+            {"role": "system", "content": "sys"},
+            {"role": "human", "content": "word " * 10},
+            {"role": "ai", "content": "word " * 20},
+            {"role": "human", "content": "word " * 30},
+            {"role": "ai", "content": "word " * 40},
+            {"role": "human", "content": "word " * 50},
+        ],
+    })
+
+
+def test_range_compare_requires_loaded_state(client):
+    main._messages.clear()
+    r = client.post("/api/range_compare",
+                    json={"a_start": 0, "a_end": 0, "b_start": 1, "b_end": 1})
+    assert r.status_code == 400
+
+
+def test_range_compare_basic_breakdown(client, tmp_path):
+    _load_six(client, tmp_path)
+    r = client.post("/api/range_compare",
+                    json={"a_start": 0, "a_end": 2, "b_start": 3, "b_end": 5})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total_messages"] == 6
+    assert body["a"]["message_count"] == 3
+    assert body["b"]["message_count"] == 3
+    assert [m["index"] for m in body["a"]["messages"]] == [0, 1, 2]
+    assert [m["index"] for m in body["b"]["messages"]] == [3, 4, 5]
+    # Per-range token sums equal the sum of their messages.
+    assert body["a"]["token_sum"] == sum(m["tokens"] for m in body["a"]["messages"])
+    assert body["b"]["token_sum"] == sum(m["tokens"] for m in body["b"]["messages"])
+    # The later span is heavier (bigger messages), so the delta is positive.
+    assert body["token_delta"] == body["b"]["token_sum"] - body["a"]["token_sum"]
+    assert body["token_delta"] > 0
+    # Both ranges cover the whole conversation, so their sums add to used_tokens.
+    assert body["a"]["token_sum"] + body["b"]["token_sum"] == body["used_tokens"]
+    assert body["overlap_count"] == 0
+
+
+def test_range_compare_detects_overlap(client, tmp_path):
+    _load_six(client, tmp_path)
+    r = client.post("/api/range_compare",
+                    json={"a_start": 0, "a_end": 3, "b_start": 2, "b_end": 5})
+    body = r.json()
+    # Indices 2 and 3 are shared between the two spans.
+    assert body["overlap_count"] == 2
+
+
+def test_range_compare_clamps_and_swaps_bounds(client, tmp_path):
+    _load_six(client, tmp_path)
+    # Inverted A (end < start) and an out-of-range B end get normalized.
+    r = client.post("/api/range_compare",
+                    json={"a_start": 4, "a_end": 1, "b_start": 5, "b_end": 99})
+    assert r.status_code == 200
+    body = r.json()
+    assert (body["a"]["start"], body["a"]["end"]) == (1, 4)
+    assert (body["b"]["start"], body["b"]["end"]) == (5, 5)
+
+
+def test_range_compare_category_delta(client, tmp_path):
+    _load_six(client, tmp_path)
+    # Range A is the lone system message; Range B is a human turn.
+    r = client.post("/api/range_compare",
+                    json={"a_start": 0, "a_end": 0, "b_start": 1, "b_end": 1})
+    body = r.json()
+    assert body["a"]["totals_by_category"] == {"system": body["a"]["token_sum"]}
+    assert "human" in body["b"]["totals_by_category"]
+    # delta_by_category spans the union of both ranges' categories.
+    assert set(body["delta_by_category"]) == {"system", "human"}
+    assert body["delta_by_category"]["system"] == -body["a"]["token_sum"]

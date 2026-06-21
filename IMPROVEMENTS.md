@@ -1156,3 +1156,89 @@ component's existing patterns; both were verified by close review. Run
   differently across models), not just the aggregate baseline delta.
 - A rough cost estimate per model (delta × published $/token) alongside the token
   delta, so the comparison reads in dollars as well as tokens.
+
+---
+
+# [UX] Compare selected ranges
+
+## Summary
+
+A new collapsible **Compare selected ranges** panel on the **Analyzer** tab lets
+you pick *two spans of messages within the single loaded conversation* and see
+their token usage side by side. Where the **Diff** tab compares two whole runs
+and **Branches** compares two forked continuations, this slices *one* run into
+two arbitrary windows — e.g. "how does the planning phase compare to the
+execution phase?", or "did the tool-result block in messages 8–14 cost more than
+the whole conversation before it?".
+
+## Backend (`backend/main.py`)
+
+- **`POST /api/range_compare`** (`RangeCompareRequest`: `a_start`, `a_end`,
+  `b_start`, `b_end`, optional `label_a`/`label_b`). Operates on the
+  currently-loaded singleton state — no re-tokenizing, it sums the
+  already-counted per-message `tokens`, so it's cheap enough to drive on every
+  slider drag. Returns per range: `message_count`, `token_sum`, `avg_tokens`,
+  `pct_of_window`, `pct_of_used`, `totals_by_category`, and the span's message
+  list (index/role/category/tool_name/tokens/preview). Top level adds
+  `delta_by_category` (B − A over the union of categories), `token_delta`,
+  `message_count_delta`, and `overlap_count` (how many indices the two spans
+  share, so the UI can warn).
+- Each span is an **inclusive** `[start, end]` index pair. `normalize()`
+  tolerates an inverted range (swaps `end < start`) and clamps out-of-bounds
+  indices into `[0, n-1]` rather than 400-ing on a slightly-off slider — only the
+  no-state-loaded case returns 400, matching the other analysis endpoints
+  (`/api/compaction_preview`, `/api/trim_to_fit`).
+- `_range_stats(start, end, used, window)` does the per-span breakdown, reusing
+  the loaded `_messages` summary entries.
+
+## Frontend
+
+- **New `frontend/src/components/RangeCompare.jsx`**, rendered on the Analyzer
+  tab between `CompactionPreview` and `TrimToFit`. Collapsed by default
+  (▸ toggle). Two range pickers — each a `from #` / `to #` number input plus two
+  range sliders for start/end — default to an **early-vs-late** split (first half
+  vs second half) and re-seed when a different conversation loads. Changes drive
+  `/api/range_compare` debounced (150 ms) with in-flight `AbortController`
+  cancellation, like the compaction-preview panel.
+- Renders two mini context bars on a **shared scale** (the heavier span fills the
+  track), each segment colored by category and **clickable** to open that message
+  in the drill-down (reusing App's `select` wiring, same as `ToolCallGraph` /
+  `RetryPlanner`). Per-span stat row (tokens, msgs, ~tokens/msg, % of window,
+  % of used), a one-line verdict naming the heavier range and its % vs A, an
+  overlap warning when the spans intersect, and a **category × range delta
+  table** (B − A) mirroring the Diff tab's table styling.
+- The `RangeBar` / `RangePicker` subcomponents are defined at **module scope**
+  (not inside the component body) so the number inputs keep focus across the
+  debounced re-renders instead of remounting on every keystroke.
+- **`frontend/src/App.jsx`:** import + render `RangeCompare` with `state` and an
+  `onSelectMsg` that maps an index back to the message summary and calls
+  `select`.
+- **`frontend/src/styles.css`:** additive `.rc-*` classes (toggle, pickers,
+  bars/segments, stats, verdict, overlap note, delta table) in the existing
+  GitHub-dark palette, reusing `.swatch` / `.delta-pos` / `.delta-neg` / `.hint`.
+
+## Tests (`backend/test_main.py`)
+
+Five tests for `/api/range_compare`: no-state 400; basic two-span breakdown
+(index lists, per-span sums, positive delta for the heavier later span, both
+spans summing to `used_tokens`, zero overlap); overlap detection on intersecting
+spans; bound normalization (inverted A swapped, out-of-range B end clamped); and
+the category delta over the union of both spans' categories.
+
+## Verification status
+
+Per the recorded environment quirk, `python`/`pytest` and the Vite build are
+blocked under this sandbox, so the new tests and a production build could not be
+executed here. The backend endpoint reuses the same loaded-state/summary
+accounting as `/api/compaction_preview`, and the React component mirrors
+`DiffView` (bars + delta table) and the debounced-fetch pattern of
+`CompactionPreview`; both were verified by close review. Run
+`cd backend && .venv/bin/python -m pytest -k range_compare` and
+`cd frontend && npx vite build` once the environment permits.
+
+## Possible follow-ups
+
+- Seed a range directly from the on-screen drill-down selection or a drag across
+  the main context bar, instead of typing/sliding indices.
+- Support comparing more than two ranges, or a range against the whole-run
+  average.

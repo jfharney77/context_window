@@ -1329,6 +1329,114 @@ def get_message(index: int):
 
 
 # ---------------------------------------------------------------------------
+# Compare two selected message ranges within the loaded conversation
+# ---------------------------------------------------------------------------
+
+class RangeCompareRequest(BaseModel):
+    """Compare two spans of messages within the currently-loaded state.
+
+    Each span is an inclusive ``[start, end]`` pair of message indices into the
+    loaded conversation. Where ``/api/diff`` compares two whole runs and
+    ``/api/branch_compare`` two forked continuations, this slices *one* loaded
+    conversation into two arbitrary windows so the user can ask, e.g., "how does
+    the cost of the planning phase compare to the execution phase?".
+    """
+    a_start: int
+    a_end: int
+    b_start: int
+    b_end: int
+    label_a: str = "Range A"
+    label_b: str = "Range B"
+
+
+def _range_stats(start: int, end: int, used: int, window: int) -> dict:
+    """Token breakdown for the inclusive message span ``[start, end]``.
+
+    Operates on the loaded ``_messages`` singleton (summary entries carry
+    ``tokens``/``category``). ``used`` is the whole conversation's token total and
+    ``window`` the context size, so each span can report its share of both.
+    """
+    span = _messages[start:end + 1]
+    totals: dict[str, int] = {}
+    for m in span:
+        totals[m["category"]] = totals.get(m["category"], 0) + m["tokens"]
+    token_sum = sum(m["tokens"] for m in span)
+    count = len(span)
+    return {
+        "start": start,
+        "end": end,
+        "message_count": count,
+        "token_sum": token_sum,
+        "avg_tokens": round(token_sum / count, 1) if count else 0,
+        "pct_of_window": round(100 * token_sum / window, 2) if window else 0,
+        "pct_of_used": round(100 * token_sum / used, 2) if used else 0,
+        "totals_by_category": totals,
+        "messages": [
+            {
+                "index": m["index"],
+                "role": m["role"],
+                "category": m["category"],
+                "tool_name": m.get("tool_name"),
+                "tokens": m["tokens"],
+                "preview": m["preview"],
+            }
+            for m in span
+        ],
+    }
+
+
+@app.post("/api/range_compare")
+def range_compare(req: RangeCompareRequest):
+    """Compare two selected spans of the loaded conversation side by side.
+
+    Returns each span's per-category token totals, token sum, message count, and
+    share of the window/total, plus a per-category delta (B − A) and the count of
+    overlapping indices (so the UI can warn when the two spans intersect).
+    """
+    if not _messages:
+        raise HTTPException(400, "No state loaded")
+
+    n = len(_messages)
+    window = _state.get("context_window_tokens", 128_000)
+    used = sum(m["tokens"] for m in _messages)
+
+    def normalize(start: int, end: int) -> tuple[int, int]:
+        # Tolerate inverted ranges (end < start) by swapping, then clamp into
+        # bounds rather than 400-ing on a slightly-off slider — the panel drives
+        # this on every drag.
+        lo, hi = (start, end) if start <= end else (end, start)
+        lo = max(0, min(lo, n - 1))
+        hi = max(0, min(hi, n - 1))
+        return lo, hi
+
+    a_start, a_end = normalize(req.a_start, req.a_end)
+    b_start, b_end = normalize(req.b_start, req.b_end)
+
+    a = _range_stats(a_start, a_end, used, window)
+    b = _range_stats(b_start, b_end, used, window)
+
+    all_cats = sorted(set(a["totals_by_category"]) | set(b["totals_by_category"]))
+    delta_by_category = {
+        cat: b["totals_by_category"].get(cat, 0) - a["totals_by_category"].get(cat, 0)
+        for cat in all_cats
+    }
+    overlap = len(
+        set(range(a_start, a_end + 1)) & set(range(b_start, b_end + 1))
+    )
+    return {
+        "context_window_tokens": window,
+        "used_tokens": used,
+        "total_messages": n,
+        "a": {**a, "label": req.label_a},
+        "b": {**b, "label": req.label_b},
+        "delta_by_category": delta_by_category,
+        "token_delta": b["token_sum"] - a["token_sum"],
+        "message_count_delta": b["message_count"] - a["message_count"],
+        "overlap_count": overlap,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Diff two state.json files side by side
 # ---------------------------------------------------------------------------
 
