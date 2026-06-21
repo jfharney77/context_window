@@ -1275,3 +1275,31 @@ existing users.
   but not individually tuned; only the most prominent were overridden.
 - Build not run here (sandbox blocked `npm run build`); changes are plain valid
   CSS (variable defs verified intact, no self-references) plus minimal JSX.
+
+## [Polish] Percent-used color cue
+
+Color the "Used (X%)" readout in the meta header by how full the context
+window is, so a glance tells you whether there's comfortable headroom or you're
+approaching overflow.
+
+**Thresholds** (`pctSeverity` in `frontend/src/App.jsx`):
+- `< 75%` → green (`#3fb950`) — comfortable
+- `75–90%` → amber (`#d29922`) — getting tight
+- `≥ 90%` → red (`#f85149`) — near overflow
+
+**Changes**
+- `frontend/src/App.jsx` — added the `pctSeverity(pct)` helper and wrapped the
+  `(X%)` portion of the "Used" line in `<span className="pct-used sev-…">`. The
+  raw token count stays in the default text color; only the percentage is tinted.
+- `frontend/src/styles.css` — added `.pct-used` (semibold) plus
+  `.pct-used.sev-{green,amber,red}` color rules under the `.meta` block. Reuses
+  the same green/amber/red hues as the timeline scrubber's `sev-*` classes
+  (which are scoped to `.scrubber-readout-tok`, hence the dedicated `.pct-used`
+  rules). The accent hues are theme-constant, so they read correctly in both
+  dark and light mode.
+
+**Scope / what remains**
+- Thresholds are fixed constants; making them configurable (or model-aware)
+  would be a natural follow-up.
+- Build not run here (sandbox blocked `vite build`); changes are minimal valid
+  JSX plus three plain CSS color rules.

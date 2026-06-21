@@ -277,6 +277,14 @@ button.ghost {
   color: #d29922;
 }
 
+/* Percent-used readout, colored by how full the window is (see pctSeverity). */
+.pct-used {
+  font-weight: 600;
+}
+.pct-used.sev-green { color: #3fb950; }
+.pct-used.sev-amber { color: #d29922; }
+.pct-used.sev-red { color: #f85149; }
+
 .meta .export-btn {
   margin-left: auto;
   align-self: center;

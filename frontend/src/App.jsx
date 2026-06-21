@@ -24,6 +24,15 @@ const RECENTS_MAX = 8
 const ANNOTATIONS_KEY = 'cv_annotations'
 const THEME_KEY = 'cv_role_theme'
 
+// Color the "Used (X%)" readout by how full the context window is: comfortable
+// (green) under 75%, getting tight (amber) at 75–90%, and near-overflow (red)
+// at 90%+. Reuses the shared sev-{green,amber,red} palette.
+function pctSeverity(pct) {
+  if (pct >= 90) return 'red'
+  if (pct >= 75) return 'amber'
+  return 'green'
+}
+
 const DEFAULT_THEME = {
   system: '#8b5cf6', human: '#3b82f6', ai: '#10b981',
   tool_call: '#f59e0b', tool_result: '#ef4444', other: '#6b7280', free: '#1f2937',
@@ -806,7 +815,10 @@ export default function App() {
                   <span className="k">Window</span> {fmt(window_)} tokens
                 </div>
                 <div>
-                  <span className="k">Used</span> {fmt(state.used_tokens)} ({state.pct_used}%)
+                  <span className="k">Used</span> {fmt(state.used_tokens)}{' '}
+                  <span className={`pct-used sev-${pctSeverity(state.pct_used)}`}>
+                    ({state.pct_used}%)
+                  </span>
                 </div>
                 <div>
                   <span className="k">Free</span> {fmt(state.free_tokens)}
