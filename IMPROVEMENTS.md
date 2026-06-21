@@ -1242,3 +1242,36 @@ accounting as `/api/compaction_preview`, and the React component mirrors
   the main context bar, instead of typing/sliding indices.
 - Support comparing more than two ranges, or a range against the whole-run
   average.
+
+## [Polish] Dark mode theme (light/dark toggle)
+
+The visualizer shipped with a single hardcoded GitHub-dark palette. This adds a
+**theme toggle** so the existing dark look can be switched to a clean light
+palette for daytime use — and keeps dark as the default so nothing changes for
+existing users.
+
+**How it works**
+- `frontend/src/styles.css` — the ~12 structural neutral colours (backgrounds,
+  surfaces, borders, and the text-tone ramp) were lifted into CSS custom
+  properties. A `:root` / `:root[data-theme='dark']` block holds the original
+  dark values verbatim (so the default is byte-for-byte the same look), and a
+  `:root[data-theme='light']` block supplies a GitHub-light palette. Accent hues
+  (blue/green/red/amber/purple) stay constant across both themes since they read
+  on either background; a few dark-tinted accent badges (`.error`, the amber
+  "approx/hot" family, `.cost-chip`/`.delta-green`) get softened light-mode
+  overrides so light mode stays clean.
+- `frontend/src/App.jsx` — an `appearance` state (`'dark' | 'light'`) persisted
+  to `localStorage` (`cv_appearance`, defaults to dark). An effect writes it to
+  `<html data-theme>` so the variable palettes flip everything at once. A
+  `.theme-toggle` button in the header (☀ Light / ☾ Dark) switches it; `body`
+  has a short background/color transition for a smooth swap.
+
+**Scope / what remains**
+- Implemented as a manual toggle that defaults to dark. Honouring the OS
+  `prefers-color-scheme` on first visit (before any stored choice) would be a
+  natural follow-up.
+- A handful of one-off dark-tinted accent badges (e.g. `.mc-overflow-tag`,
+  `.delta-amber/.delta-red`, `.mc-delta` variants) are still legible on light
+  but not individually tuned; only the most prominent were overridden.
+- Build not run here (sandbox blocked `npm run build`); changes are plain valid
+  CSS (variable defs verified intact, no self-references) plus minimal JSX.

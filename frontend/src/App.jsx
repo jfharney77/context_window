@@ -42,6 +42,19 @@ function saveTheme(t) {
   try { localStorage.setItem(THEME_KEY, JSON.stringify(t)) } catch {}
 }
 
+// Appearance theme (dark/light). Dark is the default so the original look is
+// preserved when nothing is stored; the choice persists across sessions.
+const APPEARANCE_KEY = 'cv_appearance'
+
+function loadAppearance() {
+  try {
+    const v = localStorage.getItem(APPEARANCE_KEY)
+    return v === 'light' || v === 'dark' ? v : 'dark'
+  } catch {
+    return 'dark'
+  }
+}
+
 // Price per 1 000 input tokens (USD). First substring match wins.
 const PRICE_TABLE = [
   ['gpt-4.1', 0.002],
@@ -132,6 +145,8 @@ export default function App() {
   const [annotationDraft, setAnnotationDraft] = useState('')
   // Role colour theme
   const [roleTheme, setRoleTheme] = useState(loadTheme)
+  // Appearance theme (dark/light) — applied to <html> so CSS variables flip.
+  const [appearance, setAppearance] = useState(loadAppearance)
   // Regex redactor
   const { patterns: redactPatterns, updatePatterns: updateRedactPatterns, active: redactActive, setActive: setRedactActive, redact } = useRedactor()
   // Replay / time-travel
@@ -145,6 +160,13 @@ export default function App() {
   const dragDepth = useRef(0) // balances enter/leave so child elements don't flicker
   const inputRef = useRef(null)
   const fileRef = useRef(null)
+
+  // Reflect the chosen appearance on <html data-theme> and persist it. Setting
+  // it on the document root lets the CSS-variable palettes flip everything.
+  useEffect(() => {
+    document.documentElement.dataset.theme = appearance
+    try { localStorage.setItem(APPEARANCE_KEY, appearance) } catch {}
+  }, [appearance])
 
   // Cmd/Ctrl+L focuses the load-path input for faster repeated analysis.
   useEffect(() => {
@@ -564,9 +586,20 @@ export default function App() {
 
   return (
     <div className="app">
-      <header>
-        <h1>Context Visualizer</h1>
-        <p className="sub">Agent Context (LangGraph + Ollama) — load a state.json exported by cv_export.py</p>
+      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+        <div>
+          <h1>Context Visualizer</h1>
+          <p className="sub">Agent Context (LangGraph + Ollama) — load a state.json exported by cv_export.py</p>
+        </div>
+        <button
+          type="button"
+          className="theme-toggle"
+          onClick={() => setAppearance((a) => (a === 'dark' ? 'light' : 'dark'))}
+          title={`Switch to ${appearance === 'dark' ? 'light' : 'dark'} theme`}
+          aria-label={`Switch to ${appearance === 'dark' ? 'light' : 'dark'} theme`}
+        >
+          {appearance === 'dark' ? '☀ Light' : '☾ Dark'}
+        </button>
       </header>
 
       <nav className="tabs">
