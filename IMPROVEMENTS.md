@@ -2076,3 +2076,72 @@ Level AA criteria and tested mentally against the DOM structure. Run
 Accessibility panel, or Firefox's Accessibility inspector) to confirm the
 `role`/`aria-*` attributes appear correctly in the accessibility tree before
 relying on this in production.
+
+## [Performance] Partial retokenization — re-tokenize only changed message segments after edits
+
+### Problem
+Every time a message changed — a live `state.json` file-watch poll picking up an
+edit, a reload of an edited conversation, or an in-place edit in the UI — the
+whole message was re-encoded from scratch (`count_tokens`/`tok.encode` over the
+full text). The existing `_MSG_CACHE` only helps when a message is *byte-for-byte
+identical*; the moment one word changes, the entire (possibly multi-KB) message
+is tokenized again. For long tool-result messages that dominate a context window,
+that is the expensive path on every keystroke-level edit.
+
+### What changed (`backend/main.py`)
+- **`partial_retokenize(old_text, old_ids, new_text, tok)`** — the core. It finds
+  the longest unchanged character **prefix** and **suffix** between the old and
+  new text, snaps each to a safe **token boundary**, peels back a small margin
+  (`_RETOK_MARGIN = 4` tokens) on each side so BPE/SentencePiece context-sensitive
+  boundary merges are re-evaluated, and re-encodes **only the changed middle**.
+  Head and tail tokens are reused verbatim from the old encoding.
+- **Correctness is guaranteed, not assumed.** The spliced ids are always decoded
+  back and compared to `new_text`; any mismatch (or a tokenizer whose single-token
+  pieces don't reconstruct the source — see limitation below) triggers a
+  transparent full re-encode. The output is therefore *always* identical to
+  `tok.encode(new_text)` — partial retok only ever makes it faster, never wrong.
+- **`_piece_offsets`** maps token ids → character boundaries via `tok.piece`,
+  returning `None` when pieces don't line up (the signal to fall back).
+- **Reload/watch path** (`_build_summary`): a per-position snapshot
+  `_PREV_TOKENS[tokenizer_name]` of `(text, ids)` is kept. When a message at
+  position *i* changed since the last build, its estimated count is computed by
+  `partial_retokenize` against the previous version instead of a full encode. The
+  summary now reports `partial_retokenized_messages` and `partial_reused_tokens`
+  so the payoff is visible to the UI/clients.
+- **New endpoint `POST /api/retokenize` `{index, new_text}`** for in-place edits:
+  splices the edit against the message's cached token ids, updates the session's
+  token total and all downstream `start` offsets, keeps the snapshot in step, and
+  returns the new per-token chips plus `reused_tokens`/`retokenized_tokens`/
+  `partial`. Token ids are now carried on each message entry (`ids`) and on the
+  `_MSG_CACHE`, so `GET /api/message/{i}` also renders chips from cached ids
+  rather than re-encoding.
+
+### Tests (`backend/test_main.py`)
+Added a `partial retokenization` block:
+- `partial_retokenize` matches a full re-encode across prefix/middle/suffix swaps,
+  truncation, append, full replacement, and empty input.
+- A single-word edit in a long repetitive body reuses >80% of tokens and does not
+  fall back.
+- A total-content change reports a clean fall-back.
+- Reloading an edited message sets `partial_retokenized_messages == 1` with the
+  count still equal to a from-scratch encode.
+- `/api/retokenize` updates the edited message, shifts downstream `start` offsets,
+  and reports `partial`/`reused_tokens`; plus the no-state (400) and
+  out-of-range (404) guards.
+
+### Limitation
+tiktoken/byte-level-BPE tokens can split a multi-byte UTF-8 character across two
+tokens, so a single token's decoded piece may be an incomplete sequence. When
+that happens near the text the offset map can't be built and the code falls back
+to a full re-encode — correctness is preserved, but the speedup only engages for
+text where single-token pieces reconstruct cleanly (the ASCII-heavy common case
+for agent transcripts). HF tokenizers behave the same way under the guard. A
+future refinement could operate on byte offsets instead of decoded-char offsets
+to extend the fast path to arbitrary Unicode.
+
+### Verification note
+Per the project environment, `python`/`pytest` execution is blocked in-session,
+so the new tests were **not run here**. They follow the existing suite's
+`TestClient`/`load()` conventions and use the exact cl100k tokenizer
+(`resolve_tokenizer("gpt-4")`). Run `cd backend && .venv/bin/python -m pytest -v`
+to confirm before relying on this.

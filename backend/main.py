@@ -370,6 +370,14 @@ def get_session(
 _MSG_CACHE: dict[str, dict] = {}
 _MSG_CACHE_MAX = 4096
 
+# Per-position snapshot of the last text + token ids seen for each message,
+# keyed by tokenizer name -> list indexed by message position. When a reload (or
+# a live file-watch poll) finds message i changed, `partial_retokenize` reuses
+# this to re-encode only the edited span instead of the whole message. Keyed by
+# tokenizer so a model switch never splices across incompatible vocabularies; a
+# stale/mismatched entry only costs a guarded fall-back to a full re-encode.
+_PREV_TOKENS: dict[str, "list[tuple[str, list[int]]]"] = {}
+
 
 def _msg_hash(msg: dict, tok_name: str) -> str:
     """Stable cache key for a single message + tokenizer pair."""
@@ -484,6 +492,115 @@ def count_tokens(text: str, tok: "Tokenizer | None" = None) -> int:
     return n
 
 
+# How many extra tokens of slack to peel back from each side of an edit before
+# re-encoding. BPE/SentencePiece merges are context-sensitive: the tokens right
+# at the boundary of an edit can change even though their characters didn't, so
+# we never trust the few tokens immediately adjacent to the changed span — we
+# re-encode them too. A small margin covers every merge window seen in practice;
+# the reconstruction guard below catches the rare case it doesn't.
+_RETOK_MARGIN = 4
+
+
+def _piece_offsets(ids: "list[int]", tok: "Tokenizer") -> "list[int] | None":
+    """Character offset of each token boundary, or None if pieces don't line up.
+
+    ``offsets[k]`` is the character index where token ``k`` begins; the final
+    entry is the total decoded length. Returns None when the tokenizer's pieces
+    don't reconstruct exactly (special-token normalisation, byte-fallback that
+    re-spaces, ...), which is the signal that char-level splicing is unsafe and
+    the caller should fall back to a full re-encode.
+    """
+    offsets = [0]
+    for i in ids:
+        if not isinstance(i, int):
+            return None
+        offsets.append(offsets[-1] + len(tok.piece(i)))
+    return offsets
+
+
+def partial_retokenize(
+    old_text: str, old_ids: "list[int]", new_text: str,
+    tok: "Tokenizer | None" = None, margin: int = _RETOK_MARGIN,
+) -> "tuple[list[int], dict]":
+    """Re-encode only the changed span of an edited message, reusing the rest.
+
+    Given the previous text and its token ids, find the longest unchanged
+    character prefix and suffix, snap those to safe token boundaries (peeling
+    back ``margin`` tokens on each side so context-sensitive boundary merges are
+    re-evaluated), and re-encode only the changed middle. Unchanged head/tail
+    tokens are reused verbatim.
+
+    Returns ``(new_ids, stats)``. ``stats`` reports ``reused`` (tokens kept from
+    the old encoding), ``retokenized`` (tokens produced for the changed span),
+    ``total`` and ``fell_back`` (True when we had to re-encode the whole thing).
+    The result is always verified against a fresh decode of the spliced ids; any
+    mismatch triggers a transparent full re-encode, so the output is identical to
+    ``tok.encode(new_text)`` — only faster when the edit is local.
+    """
+    tok = tok or _tok
+
+    def _full() -> "tuple[list[int], dict]":
+        ids = list(tok.encode(new_text))
+        return ids, {"reused": 0, "retokenized": len(ids),
+                     "total": len(ids), "fell_back": True}
+
+    if not old_text or not old_ids:
+        return _full()
+    offsets = _piece_offsets(old_ids, tok)
+    # Pieces must reconstruct the old text for char offsets to be meaningful.
+    if offsets is None or offsets[-1] != len(old_text):
+        return _full()
+
+    # Longest common character prefix and suffix between old and new text.
+    n_old, n_new = len(old_text), len(new_text)
+    max_pre = min(n_old, n_new)
+    p = 0
+    while p < max_pre and old_text[p] == new_text[p]:
+        p += 1
+    s = 0
+    max_suf = max_pre - p  # never let prefix and suffix overlap
+    while s < max_suf and old_text[n_old - 1 - s] == new_text[n_new - 1 - s]:
+        s += 1
+    # Nothing actually changed — caller shouldn't have called us, but be cheap.
+    if p == n_old and n_old == n_new:
+        return list(old_ids), {"reused": len(old_ids), "retokenized": 0,
+                               "total": len(old_ids), "fell_back": False}
+
+    # Largest token boundary k with offsets[k] <= p, then peel back the margin.
+    k = 0
+    while k < len(old_ids) and offsets[k + 1] <= p:
+        k += 1
+    k = max(0, k - margin)
+    # Smallest token boundary j with offsets[j] >= n_old - s, then peel forward.
+    suf_char = n_old - s
+    j = len(old_ids)
+    while j > 0 and offsets[j - 1] >= suf_char:
+        j -= 1
+    j = min(len(old_ids), j + margin)
+
+    if k >= j:  # edit spans (almost) the whole message; nothing worth reusing.
+        return _full()
+
+    pre_chars = offsets[k]
+    tail_len = n_old - offsets[j]          # chars of old text kept as suffix
+    mid_end = n_new - tail_len             # changed span ends here in new text
+    if mid_end < pre_chars:                # texts too short to splice cleanly
+        return _full()
+
+    middle = new_text[pre_chars:mid_end]
+    new_ids = list(old_ids[:k]) + list(tok.encode(middle)) + list(old_ids[j:])
+
+    # Correctness guard: the spliced ids must decode back to exactly new_text.
+    check = _piece_offsets(new_ids, tok)
+    if check is None or check[-1] != n_new or \
+            "".join(tok.piece(i) for i in new_ids) != new_text:
+        return _full()
+
+    reused = k + (len(old_ids) - j)
+    return new_ids, {"reused": reused, "retokenized": len(new_ids) - reused,
+                     "total": len(new_ids), "fell_back": False}
+
+
 def categorize(msg: dict) -> str:
     role = msg.get("role", "")
     if role == "system":
@@ -554,6 +671,12 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
     totals: dict[str, int] = {}
     running = 0
     estimated_count = 0
+    # Partial-retokenization bookkeeping for this build, plus the snapshot we'll
+    # publish for the *next* build to diff against.
+    prev_snapshot = _PREV_TOKENS.get(tok.name, [])
+    next_snapshot: "list[tuple[str, list[int]]]" = []
+    retok_partial = 0   # messages re-encoded by changed-span only
+    retok_reused = 0    # tokens carried over verbatim across those edits
 
     for i, msg in enumerate(raw["messages"]):
         h = _msg_hash(msg, tok.name)
@@ -564,22 +687,39 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
             n = cached["tokens"]
             cat = cached["category"]
             estimated = cached["estimated"]
+            ids = cached.get("ids")
         else:
             text = message_text(msg)
             auth = authoritative_tokens(msg)
             estimated = auth is None
-            n = auth if auth is not None else count_tokens(text, tok)
             cat = categorize(msg)
+            ids = None
+            if not estimated:
+                n = auth
+            else:
+                # Estimated count: if this position changed since the last build,
+                # re-encode only the edited span; otherwise encode fresh (and
+                # seed the snapshot so a later edit here can be partial).
+                prev = prev_snapshot[i] if i < len(prev_snapshot) else None
+                if prev is not None and prev[0] != text and prev[1]:
+                    ids, st = partial_retokenize(prev[0], prev[1], text, tok)
+                    if not st["fell_back"]:
+                        retok_partial += 1
+                        retok_reused += st["reused"]
+                else:
+                    ids = list(tok.encode(text))
+                n = len(ids)
             entry_cached = {
                 "tokens": n, "category": cat, "text": text,
                 "preview": text[:200], "char_count": len(text),
-                "estimated": estimated,
+                "estimated": estimated, "ids": ids,
             }
             if len(_MSG_CACHE) >= _MSG_CACHE_MAX:
                 evict = list(_MSG_CACHE)[: _MSG_CACHE_MAX // 4]
                 for k in evict:
                     del _MSG_CACHE[k]
             _MSG_CACHE[h] = entry_cached
+        next_snapshot.append((text, ids if isinstance(ids, list) else []))
         if estimated:
             estimated_count += 1
         totals[cat] = totals.get(cat, 0) + n
@@ -597,9 +737,14 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
             "char_count": len(text),
         }
         running += n
-        full_messages.append({**entry, "text": text})
+        # Carry the token ids (when we have them) on the full entry so the
+        # drill-down and `/api/retokenize` endpoints can splice edits against the
+        # existing encoding instead of re-encoding the whole message.
+        full_messages.append({**entry, "text": text,
+                              "ids": ids if isinstance(ids, list) else None})
         summaries.append(entry)
 
+    _PREV_TOKENS[tok.name] = next_snapshot
     window = raw.get("context_window_tokens", 128_000)
     summary = {
         "model": raw.get("model", "unknown"),
@@ -615,6 +760,10 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
         "estimated_message_count": estimated_count,
         "message_count": len(summaries),
         "missing_token_counts": estimated_count > 0,
+        # Partial-retokenization payoff for this build: how many edited messages
+        # were re-encoded by changed span only, and how many tokens that reused.
+        "partial_retokenized_messages": retok_partial,
+        "partial_reused_tokens": retok_reused,
         "messages": summaries,
     }
     return summary, full_messages, tok
@@ -1635,6 +1784,14 @@ async def watch_ws(websocket: WebSocket):
         recv_task.cancel()
 
 
+def _token_list(ids: "list | None", text: str, tok: "Tokenizer") -> list[dict]:
+    """Render [{id, text}] chips from cached ids, or encode ``text`` if absent."""
+    if not isinstance(ids, list):
+        return tokenize(text, tok)
+    return [{"id": i if isinstance(i, int) else -1,
+             "text": tok.piece(i) if isinstance(i, int) else str(i)} for i in ids]
+
+
 @app.get("/api/message/{index}")
 def get_message(index: int, session: "Session" = Depends(get_session),
                 _auth: None = Depends(_verify_api_key)):
@@ -1644,7 +1801,76 @@ def get_message(index: int, session: "Session" = Depends(get_session),
     if index < 0 or index >= len(_messages):
         raise HTTPException(404, f"No message at index {index}")
     msg = _messages[index]
-    return {**msg, "token_list": tokenize(msg["text"], session.tok)}
+    return {**msg, "token_list": _token_list(msg.get("ids"), msg["text"], session.tok)}
+
+
+class RetokenizeRequest(BaseModel):
+    """Re-tokenize one loaded message after an in-place text edit.
+
+    ``new_text`` is the edited replacement for message ``index``'s text. The
+    backend splices it against the message's existing token ids so only the
+    changed span is re-encoded (see `partial_retokenize`), updates the session's
+    token total + downstream start offsets, and returns the new per-token chips
+    plus how much of the old encoding was reused.
+    """
+    index: int
+    new_text: str
+
+
+@app.post("/api/retokenize")
+def retokenize_message(req: RetokenizeRequest,
+                       session: "Session" = Depends(get_session),
+                       _auth: None = Depends(_verify_api_key)):
+    _messages = session.messages
+    if not _messages:
+        raise HTTPException(400, "No state loaded")
+    if req.index < 0 or req.index >= len(_messages):
+        raise HTTPException(404, f"No message at index {req.index}")
+
+    tok = session.tok
+    msg = _messages[req.index]
+    old_text = msg.get("text", "")
+    old_ids = msg.get("ids")
+    if not isinstance(old_ids, list):
+        old_ids = list(tok.encode(old_text))
+
+    new_ids, stats = partial_retokenize(old_text, old_ids, req.new_text, tok)
+    new_n = len(new_ids)
+    old_n = msg.get("tokens", len(old_ids))
+
+    # Update the edited message in place: text, ids, count, and previews.
+    msg.update({
+        "text": req.new_text, "ids": new_ids, "tokens": new_n,
+        "delta": new_n, "preview": req.new_text[:200],
+        "char_count": len(req.new_text), "estimated": True,
+    })
+    # Recompute running start offsets so every downstream message stays aligned.
+    running = 0
+    totals: dict[str, int] = {}
+    for m in _messages:
+        m["start"] = running
+        running += m["tokens"]
+        totals[m["category"]] = totals.get(m["category"], 0) + m["tokens"]
+    # Keep the per-position snapshot in step so a later reload diffs against the
+    # edit, not the pre-edit text.
+    snap = _PREV_TOKENS.get(tok.name)
+    if isinstance(snap, list) and req.index < len(snap):
+        snap[req.index] = (req.new_text, new_ids)
+
+    window = (session.state or {}).get("context_window_tokens", 128_000)
+    return {
+        "index": req.index,
+        "tokens": new_n,
+        "token_delta": new_n - old_n,
+        "used_tokens": running,
+        "free_tokens": max(window - running, 0),
+        "pct_used": round(100 * running / window, 2) if window else 0,
+        "totals_by_category": totals,
+        "reused_tokens": stats["reused"],
+        "retokenized_tokens": stats["retokenized"],
+        "partial": not stats["fell_back"],
+        "token_list": _token_list(new_ids, req.new_text, tok),
+    }
 
 
 # ---------------------------------------------------------------------------

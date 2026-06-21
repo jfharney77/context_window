@@ -1029,3 +1029,116 @@ def test_session_via_query_param_for_streaming(client, tmp_path):
     # Drill-down under the same session id sees the streamed state.
     h = client.get("/api/health", headers={"X-Session-Id": "stream-sess"}).json()
     assert h["state_loaded"] is True
+
+
+# --- partial retokenization -----------------------------------------------
+#
+# `partial_retokenize` must always return exactly what a full re-encode would
+# (the reconstruction guard enforces this), while reusing the unchanged head and
+# tail tokens whenever the edit is local. These exercise both the correctness
+# contract and the reuse payoff, plus the `/api/retokenize` endpoint that drives
+# in-place message edits.
+
+def _cl100k():
+    """The exact cl100k tokenizer, resolved the way a gpt-4 state would."""
+    return main.resolve_tokenizer("gpt-4")
+
+
+def _assert_matches_full(tok, old_text, new_text):
+    old_ids = list(tok.encode(old_text))
+    new_ids, stats = main.partial_retokenize(old_text, old_ids, new_text, tok)
+    assert new_ids == list(tok.encode(new_text)), (old_text, new_text)
+    assert stats["total"] == len(new_ids)
+    assert stats["reused"] + stats["retokenized"] == len(new_ids)
+    return new_ids, stats
+
+
+def test_partial_retok_matches_full_for_varied_edits():
+    tok = _cl100k()
+    base = "The quick brown fox jumps over the lazy dog near the river bank today."
+    edits = [
+        base,                                                   # no change
+        "The quick brown fox jumps over the lazy cat near the river bank today.",
+        "A quick brown fox jumps over the lazy dog near the river bank today.",
+        "The quick brown fox jumps over the lazy dog near the river bank tonight.",
+        "The quick brown fox jumps over the lazy dog.",         # truncation
+        base + " And then it rained for hours and hours.",      # append
+        "Completely different sentence with no overlap whatsoever.",
+        "",                                                     # empty
+    ]
+    for new in edits:
+        _assert_matches_full(tok, base, new)
+
+
+def test_partial_retok_reuses_tokens_on_local_edit():
+    tok = _cl100k()
+    # A long, repetitive body so head and tail are many tokens; change one word
+    # in the middle and most tokens should be carried over verbatim.
+    body = ("alpha beta gamma delta epsilon zeta eta theta " * 20)
+    old = body + "MIDDLE" + body
+    new = body + "CENTER" + body
+    new_ids, stats = _assert_matches_full(tok, old, new)
+    assert not stats["fell_back"]
+    # The vast majority of tokens are untouched by a single-word middle edit.
+    assert stats["reused"] > 0.8 * len(new_ids)
+
+
+def test_partial_retok_falls_back_cleanly_on_total_change():
+    tok = _cl100k()
+    new_ids, stats = main.partial_retokenize(
+        "hello world", list(tok.encode("hello world")),
+        "xyzzy plugh frobnicate", tok)
+    assert new_ids == list(tok.encode("xyzzy plugh frobnicate"))
+    # No meaningful overlap -> reported as a full re-encode.
+    assert stats["fell_back"] or stats["reused"] == 0
+
+
+def test_build_summary_counts_partial_retok_on_reload(client, tmp_path):
+    """Editing one message between loads re-encodes only its changed span."""
+    state = {"model": "gpt-4",
+             "messages": [{"role": "human", "content": "word " * 200}]}
+    r1 = load(client, tmp_path, state)
+    assert r1.status_code == 200
+    # Edit the tail of the single message and reload the same session.
+    state["messages"][0]["content"] = "word " * 199 + "changed"
+    r2 = load(client, tmp_path, state)
+    body = r2.json()
+    assert body["partial_retokenized_messages"] == 1
+    assert body["partial_reused_tokens"] > 0
+    # Count still matches a from-scratch encode of the edited text.
+    tok = _cl100k()
+    expected = len(tok.encode("word " * 199 + "changed"))
+    assert body["messages"][0]["tokens"] == expected
+
+
+def test_retokenize_endpoint_updates_message_and_totals(client, tmp_path):
+    load(client, tmp_path, {"model": "gpt-4", "messages": [
+        {"role": "human", "content": "the quick brown fox " * 30},
+        {"role": "ai", "content": "a steady reply"},
+    ]})
+    before = client.get("/api/message/1").json()["tokens"]
+    r = client.post("/api/retokenize",
+                    json={"index": 0, "new_text": "the quick brown cat " * 30})
+    assert r.status_code == 200
+    body = r.json()
+    tok = _cl100k()
+    assert body["tokens"] == len(tok.encode("the quick brown cat " * 30))
+    assert body["partial"] is True
+    assert body["reused_tokens"] > 0
+    # The downstream message's start offset shifts with the edited total.
+    msgs = client.get("/api/message/1").json()
+    assert msgs["tokens"] == before  # unchanged message keeps its own count
+    assert msgs["start"] == body["tokens"]  # second message starts after the first
+
+
+def test_retokenize_requires_loaded_state(client):
+    client.delete("/api/session/default")
+    r = client.post("/api/retokenize", json={"index": 0, "new_text": "x"})
+    assert r.status_code == 400
+
+
+def test_retokenize_index_out_of_range(client, tmp_path):
+    load(client, tmp_path, {"model": "gpt-4",
+                            "messages": [{"role": "human", "content": "hi"}]})
+    r = client.post("/api/retokenize", json={"index": 9, "new_text": "x"})
+    assert r.status_code == 404
