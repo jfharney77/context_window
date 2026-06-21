@@ -558,7 +558,7 @@ def test_compare_models_unknown_baseline_falls_back_to_lightest(client, tmp_path
 # --- compaction preview ----------------------------------------------------
 
 def test_compaction_preview_requires_loaded_state(client):
-    main._messages.clear()
+    main._SESSIONS[main.DEFAULT_SESSION_ID] = main.Session(id=main.DEFAULT_SESSION_ID)
     r = client.post("/api/compaction_preview", json={})
     assert r.status_code == 400
 
@@ -657,7 +657,7 @@ def test_compaction_preview_no_candidates_when_keep_covers_all(client, tmp_path)
 
 def test_export_markdown_requires_loaded_state(client):
     # A fresh app with nothing loaded should 400 rather than render an empty file.
-    main._messages.clear()
+    main._SESSIONS[main.DEFAULT_SESSION_ID] = main.Session(id=main.DEFAULT_SESSION_ID)
     r = client.post("/api/export_markdown", json={})
     assert r.status_code == 400
 
@@ -730,7 +730,7 @@ def test_export_markdown_fence_survives_backticks_in_content(client, tmp_path):
 
 def test_retry_planner_no_state_returns_400(client):
     # Force-clear any state a previous test left loaded.
-    main._messages = []
+    main._SESSIONS[main.DEFAULT_SESSION_ID] = main.Session(id=main.DEFAULT_SESSION_ID)
     r = client.post("/api/retry_planner", json={})
     assert r.status_code == 400
 
@@ -893,7 +893,7 @@ def _load_six(client, tmp_path):
 
 
 def test_range_compare_requires_loaded_state(client):
-    main._messages.clear()
+    main._SESSIONS[main.DEFAULT_SESSION_ID] = main.Session(id=main.DEFAULT_SESSION_ID)
     r = client.post("/api/range_compare",
                     json={"a_start": 0, "a_end": 0, "b_start": 1, "b_end": 1})
     assert r.status_code == 400
@@ -1112,17 +1112,22 @@ def test_build_summary_counts_partial_retok_on_reload(client, tmp_path):
 
 
 def test_retokenize_endpoint_updates_message_and_totals(client, tmp_path):
+    base = "the quick brown fox jumps over the lazy dog. " * 20
     load(client, tmp_path, {"model": "gpt-4", "messages": [
-        {"role": "human", "content": "the quick brown fox " * 30},
+        {"role": "human", "content": base},
         {"role": "ai", "content": "a steady reply"},
     ]})
     before = client.get("/api/message/1").json()["tokens"]
+    # A single localized edit leaves a long common prefix *and* suffix, so
+    # partial retokenization can reuse the surrounding ids (changing a word that
+    # repeats throughout would force a full re-encode with zero reuse).
+    new_text = base.replace("lazy dog", "sleepy cat", 1)
     r = client.post("/api/retokenize",
-                    json={"index": 0, "new_text": "the quick brown cat " * 30})
+                    json={"index": 0, "new_text": new_text})
     assert r.status_code == 200
     body = r.json()
     tok = _cl100k()
-    assert body["tokens"] == len(tok.encode("the quick brown cat " * 30))
+    assert body["tokens"] == len(tok.encode(new_text))
     assert body["partial"] is True
     assert body["reused_tokens"] > 0
     # The downstream message's start offset shifts with the edited total.

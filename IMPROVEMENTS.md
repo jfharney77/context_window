@@ -2145,3 +2145,39 @@ so the new tests were **not run here**. They follow the existing suite's
 `TestClient`/`load()` conventions and use the exact cl100k tokenizer
 (`resolve_tokenizer("gpt-4")`). Run `cd backend && .venv/bin/python -m pytest -v`
 to confirm before relying on this.
+
+---
+
+## [Bugfix] Session-refactor test fallout (5 failing tests)
+
+### Summary
+
+After the multi-file session refactor (`_state`/`_messages` singletons →
+per-session `_SESSIONS`/`Session`/`get_session`), 5 tests failed. The
+endpoint contract was already correct — `compaction_preview`, `export_markdown`,
+`retry_planner`, `range_compare`, `compact`, `get_message`, `replay_step`, and
+`export_csv` all still raise `HTTPException(400, "No state loaded")` when
+`session.messages` is empty. The breakage was entirely in the tests:
+
+- **`test_compaction_preview_requires_loaded_state`**,
+  **`test_export_markdown_requires_loaded_state`** referenced the removed
+  `main._messages` (→ `AttributeError`).
+- **`test_retry_planner_no_state_returns_400`**,
+  **`test_range_compare_requires_loaded_state`** set `main._messages`, a no-op
+  on the new store, so the default session kept prior state and the endpoints
+  returned 200.
+
+  All four now establish the "no state" condition via the new model by resetting
+  the default session:
+  `main._SESSIONS[main.DEFAULT_SESSION_ID] = main.Session(id=main.DEFAULT_SESSION_ID)`.
+
+- **`test_retokenize_endpoint_updates_message_and_totals`**: edited a word that
+  repeated 30× across the message, which defeats `partial_retokenize` (no common
+  prefix+suffix → full re-encode, `reused == 0`), making `reused_tokens > 0`
+  fail. That is correct endpoint behavior, so the test was fixed to make a
+  single **localized** edit (`base.replace("lazy dog", "sleepy cat", 1)`) that
+  leaves a long common prefix and suffix, exercising real partial reuse.
+
+No endpoint logic or assertions were weakened. `python`/`pytest` execution is
+blocked in-session, so run `cd backend && .venv/bin/python -m pytest -q` to
+confirm (~74 passing).
