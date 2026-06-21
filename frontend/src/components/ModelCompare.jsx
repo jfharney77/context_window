@@ -266,7 +266,7 @@ export default function ModelCompare() {
 
                     <div className="legend">
                         {result.categories.map((cat) => (
-                            <span key={cat} className="legend-item">
+                            <span key={cat} className="legend-item" title={CATEGORY_META[cat]?.tooltip}>
                                 <span className="swatch" style={{ background: CATEGORY_META[cat]?.color ?? '#6b7280' }} />
                                 {CATEGORY_META[cat]?.label ?? cat}
                             </span>
@@ -287,7 +287,7 @@ export default function ModelCompare() {
                             <tbody>
                                 {result.categories.map((cat) => (
                                     <tr key={cat}>
-                                        <td>
+                                        <td title={CATEGORY_META[cat]?.tooltip}>
                                             <span className="swatch" style={{ background: CATEGORY_META[cat]?.color ?? '#6b7280' }} />
                                             {CATEGORY_META[cat]?.label ?? cat}
                                         </td>

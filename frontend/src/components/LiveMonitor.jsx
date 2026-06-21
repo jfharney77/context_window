@@ -329,7 +329,7 @@ export default function LiveMonitor({ onFreeze }) {
               const total = cat === 'free' ? frame.free_tokens : frame.totals_by_category[cat]
               if (!total) return null
               return (
-                <span key={cat} className="legend-item">
+                <span key={cat} className="legend-item" title={meta.tooltip}>
                   <span className="swatch" style={{ background: meta.color }} />
                   {meta.label}: {fmt(total)}
                 </span>

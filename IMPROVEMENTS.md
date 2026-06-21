@@ -2,6 +2,43 @@
 
 ---
 
+## [Docs] Tooltip legend for message-kind colors
+
+### Summary
+
+Each color swatch in the legend now carries a native tooltip (HTML `title`
+attribute) that explains what that category represents and why it matters for
+context-window budgeting.
+
+### What was added
+
+**`frontend/src/shared.js`** — a `tooltip` field added to every entry in
+`CATEGORY_META`, giving a plain-English description of each message kind (e.g.
+"Instructions that prime the model before the conversation begins…").
+
+**`frontend/src/components/ContextBar.jsx`** — `title={meta.tooltip}` on each
+`.legend-item` span, so hovering any legend swatch in the main context-bar shows
+the description.
+
+**`frontend/src/components/LiveMonitor.jsx`** — same treatment on the live
+monitor legend items.
+
+**`frontend/src/components/ModelCompare.jsx`** — tooltip on legend items and on
+the per-category table `<td>` cells.
+
+**`frontend/src/components/RangeCompare.jsx`** — tooltip on the swatch+label
+span in the per-category delta table.
+
+### What remains / known limits
+
+- Native browser tooltips (`title`) appear after a ~500 ms hover delay and are
+  styled by the OS, not the app. A richer custom popover (absolutely positioned
+  `<div>`) could appear faster and match the dark theme, but would add
+  significant CSS/JS for marginal gain given the project's existing `title`
+  convention.
+
+---
+
 ## [Polish] Per-message bookmarks
 
 ### Summary

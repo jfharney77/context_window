@@ -177,7 +177,7 @@ export default function RangeCompare({ state, onSelectMsg }) {
                     const d = result.delta_by_category[cat]
                     return (
                       <div key={cat} className="rc-delta-row">
-                        <span>
+                        <span title={CATEGORY_META[cat]?.tooltip}>
                           <span className="swatch" style={{ background: CATEGORY_META[cat]?.color ?? '#6b7280' }} />
                           {CATEGORY_META[cat]?.label ?? cat}
                         </span>

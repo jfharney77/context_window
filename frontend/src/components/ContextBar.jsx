@@ -106,7 +106,7 @@ export default function ContextBar({ state, selected, onSelect, roleTheme, annot
           const total = cat === 'free' ? state.free_tokens : state.totals_by_category[cat]
           if (!total) return null
           return (
-            <span key={cat} className="legend-item">
+            <span key={cat} className="legend-item" title={meta.tooltip}>
               <span className="swatch" style={{ background: catColor(cat) }} />
               {meta.label}: {fmt(total)}
             </span>
