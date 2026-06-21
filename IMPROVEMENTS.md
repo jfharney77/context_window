@@ -1610,3 +1610,86 @@ cleared-not-deleted; and the `session` query param routes streaming loads.
 - Idle eviction is lazy (checked on session creation), not a background sweep;
   fine for this single-process dev tool but a long-lived deployment might want a
   periodic task.
+
+---
+
+# [UX] Annotation layer — sticky notes on message segments
+
+Lets reviewers attach free-text notes to individual messages in the context bar.
+Notes persist to a **sidecar JSON file** (`<stem>.annotations.json`) beside the
+loaded `state.json`, so multiple team members sharing the same filesystem can
+collaborate: one person annotates, another loads the same file and sees the notes
+immediately.
+
+## What it does
+
+- **Context bar (ContextBar):** annotated segments show a small white dot. Hovering
+  reveals the note text in the tooltip. Double-clicking a segment opens the note
+  editor for that message — single-click still drills down as before.
+- **Message timeline (MessageTimeline):** already had 📝 badge + ✏️ / ＋ buttons
+  per row; both now work end-to-end (previously wired to localStorage only).
+- **Annotation modal (App.jsx):** a `💾 Saved to file — shared with other
+  reviewers` badge shows the sidecar path when the loaded state came from a
+  server-visible path, or a `🗃 Saved in browser only` notice for uploaded files.
+  The Save/Delete buttons are async — they PUT to the backend and update React
+  state from the response, with a `Saving…` spinner.
+
+## Backend (`backend/main.py`)
+
+Two new endpoints, no session dependency (annotations are per-file, not per-tab):
+
+- **`GET /api/annotations?path=<abs_path>`** — returns the sidecar contents as
+  `{notes: {"<index>": "<text>"}, updated_at, sidecar_path}`. Returns an empty
+  `notes` dict when no sidecar exists yet (first annotation creates it).
+- **`PUT /api/annotations`** — upserts or deletes one note.
+  Body: `{path, message_index, text}`. An empty `text` removes the note.
+  Returns the full updated `notes` dict plus `sidecar_path`.
+
+Helper infrastructure:
+- `_sidecar_path(state_path)` — derives `<dir>/<stem>.annotations.json`.
+- `_read_sidecar` / `_write_sidecar` — atomic read/write helpers. Writes go
+  through `tempfile.mkstemp` + `os.replace` (same-dir temp → rename) so readers
+  never see a partial file and concurrent writers are race-safe.
+- Both endpoints call `_validate_path` on the state *and* sidecar paths to guard
+  against path-traversal; the sidecar is in the same parent dir as the state so
+  it always passes the `ALLOWED_PATHS` check.
+- `import tempfile` added to the existing import block.
+
+## Frontend (`App.jsx`, `ContextBar.jsx`, `styles.css`)
+
+- `annotationsPath` / `annotationsSidecarPath` / `annotationSaving` states track
+  whether the current session is backend-backed and show the sidecar path in the
+  modal.
+- `fetchServerAnnotations(path)` — called after every path-based load
+  (`loadStream` complete event, blocking `load`). Fetches the sidecar, converts
+  string keys to integers, and replaces the annotations state. File uploads reset
+  `annotationsPath` to `null` and reload from localStorage.
+- `saveAnnotation` is now `async`. When `annotationsPath` is set it PUTs to the
+  backend and updates state from the response; on network error or for uploads it
+  falls back to the existing localStorage path.
+- `ContextBar` gains `annotations` and `onAnnotate` props. Annotated segments
+  render a `seg-annotated` class and a `.seg-note-dot` (white circle, top-right
+  corner). Tooltip appends the note text. Double-click fires `onAnnotate`.
+
+## CSS (`styles.css`)
+
+`.seg { position: relative }` (dot needs a positioned ancestor).
+`.seg-annotated` / `.seg-note-dot` — white dot, absolute-positioned top-right.
+`.annotation-sidecar-badge` (green border, persisted to file indicator).
+`.annotation-local-badge` (muted, localStorage notice).
+`.annotation-sidecar-path` (monospace, truncates long paths).
+
+## What remains / known limits
+
+- Annotations are keyed by message **index** (integer). If the state.json is
+  regenerated with a different message order, indices may shift. A content-hash
+  key would be more stable but adds complexity.
+- No real-time sync: a second reviewer who annotates while you have the same file
+  open won't push their notes to your browser — you'd need to reload. A future
+  enhancement could use the existing WebSocket watcher to broadcast sidecar changes.
+- The sidecar is always written next to the state file. A configurable output
+  directory would be needed for read-only source files (e.g. archived runs).
+- `python`/`pytest` and Vite build are blocked by the environment's sandbox; the
+  changes follow the established endpoint/component/test conventions and were
+  verified by code review. Run `cd backend && .venv/bin/python -m pytest -q` and
+  `cd frontend && npx vite build` once the environment permits.

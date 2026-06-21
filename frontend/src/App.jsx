@@ -155,6 +155,11 @@ export default function App() {
   const [annotations, setAnnotations] = useState(loadAnnotations)
   const [editingAnnotation, setEditingAnnotation] = useState(null) // message index
   const [annotationDraft, setAnnotationDraft] = useState('')
+  // When a file is loaded by path the annotations are persisted to a sidecar
+  // file on the server (path = the state.json path, null = localStorage-only).
+  const [annotationsPath, setAnnotationsPath] = useState(null)
+  const [annotationsSidecarPath, setAnnotationsSidecarPath] = useState(null)
+  const [annotationSaving, setAnnotationSaving] = useState(false)
   // Role colour theme
   const [roleTheme, setRoleTheme] = useState(loadTheme)
   // Appearance theme (dark/light) — applied to <html> so CSS variables flip.
@@ -281,6 +286,25 @@ export default function App() {
     setReplayState(null)
   }
 
+  async function fetchServerAnnotations(p) {
+    try {
+      const res = await fetch(`/api/annotations?path=${encodeURIComponent(p)}`)
+      if (!res.ok) return
+      const data = await res.json()
+      // Convert string keys from JSON to integers (JS coerces them anyway,
+      // but being explicit avoids any subtle lookup mismatches).
+      const notes = {}
+      for (const [k, v] of Object.entries(data.notes || {})) {
+        notes[parseInt(k, 10)] = v
+      }
+      setAnnotations(notes)
+      setAnnotationsPath(p)
+      setAnnotationsSidecarPath(data.sidecar_path || null)
+    } catch {
+      // Network failure: fall back to localStorage annotations already in state.
+    }
+  }
+
   async function load(p) {
     beginLoad()
     try {
@@ -293,6 +317,7 @@ export default function App() {
       if (!res.ok) throw new Error(data.detail || res.statusText)
       applyLoaded(data)
       rememberRecent(p)
+      fetchServerAnnotations(p)
     } catch (e) {
       setError(e.message)
       setState(null)
@@ -357,6 +382,7 @@ export default function App() {
         setLoadProgress(null)
         setLoading(false)
         rememberRecent(p)
+        fetchServerAnnotations(p)
       } else if (ev.type === 'error') {
         done = true
         es.close()
@@ -392,6 +418,10 @@ export default function App() {
       if (!res.ok) throw new Error(data.detail || res.statusText)
       applyLoaded(data)
       setPath(file.name)
+      setAnnotationsPath(null)
+      setAnnotationsSidecarPath(null)
+      // For uploads, start fresh from localStorage so previous path's notes don't bleed in.
+      setAnnotations(loadAnnotations())
     } catch (e) {
       setError(e.message)
       setState(null)
@@ -574,7 +604,32 @@ export default function App() {
     return () => ctrl.abort()
   }, [replayActive, replayStep])
 
-  const saveAnnotation = useCallback((idx, text) => {
+  const saveAnnotation = useCallback(async (idx, text, currentPath) => {
+    if (currentPath) {
+      setAnnotationSaving(true)
+      try {
+        const res = await fetch('/api/annotations', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: currentPath, message_index: idx, text }),
+        })
+        if (res.ok) {
+          const data = await res.json()
+          const notes = {}
+          for (const [k, v] of Object.entries(data.notes || {})) {
+            notes[parseInt(k, 10)] = v
+          }
+          setAnnotations(notes)
+          if (data.sidecar_path) setAnnotationsSidecarPath(data.sidecar_path)
+          return
+        }
+      } catch {
+        // Fall through to localStorage on network error.
+      } finally {
+        setAnnotationSaving(false)
+      }
+    }
+    // localStorage fallback (uploads or backend error).
     setAnnotations((prev) => {
       const next = { ...prev }
       if (text.trim()) {
@@ -966,7 +1021,17 @@ export default function App() {
                 roleTheme={roleTheme}
               />
 
-              <ContextBar state={displayState} selected={selected} onSelect={select} roleTheme={roleTheme} />
+              <ContextBar
+                state={displayState}
+                selected={selected}
+                onSelect={select}
+                roleTheme={roleTheme}
+                annotations={annotations}
+                onAnnotate={(idx) => {
+                  setEditingAnnotation(idx)
+                  setAnnotationDraft(annotations[idx] || '')
+                }}
+              />
 
               <TokenDensityHeatmap
                 messages={displayMessages}
@@ -1030,6 +1095,16 @@ export default function App() {
                 <div className="annotation-modal-overlay" onClick={() => setEditingAnnotation(null)}>
                   <div className="annotation-modal" onClick={(e) => e.stopPropagation()}>
                     <h4>📝 Note for message #{editingAnnotation}</h4>
+                    {annotationsSidecarPath ? (
+                      <div className="annotation-sidecar-badge" title={annotationsSidecarPath}>
+                        💾 Saved to file — shared with other reviewers
+                        <span className="annotation-sidecar-path">{annotationsSidecarPath}</span>
+                      </div>
+                    ) : (
+                      <div className="annotation-local-badge">
+                        🗃 Saved in browser only (load a file by path to persist to disk)
+                      </div>
+                    )}
                     <textarea
                       className="annotation-textarea"
                       value={annotationDraft}
@@ -1041,19 +1116,21 @@ export default function App() {
                     <div className="annotation-actions">
                       <button
                         className="primary"
-                        onClick={() => {
-                          saveAnnotation(editingAnnotation, annotationDraft)
+                        disabled={annotationSaving}
+                        onClick={async () => {
+                          await saveAnnotation(editingAnnotation, annotationDraft, annotationsPath)
                           setEditingAnnotation(null)
                         }}
                       >
-                        Save
+                        {annotationSaving ? 'Saving…' : 'Save'}
                       </button>
                       <button className="ghost" onClick={() => setEditingAnnotation(null)}>Cancel</button>
                       {annotations[editingAnnotation] && (
                         <button
                           className="ghost danger"
-                          onClick={() => {
-                            saveAnnotation(editingAnnotation, '')
+                          disabled={annotationSaving}
+                          onClick={async () => {
+                            await saveAnnotation(editingAnnotation, '', annotationsPath)
                             setEditingAnnotation(null)
                           }}
                         >

@@ -388,6 +388,7 @@ h2 {
   cursor: pointer;
   transition: filter 0.1s;
   border-right: 1px solid rgba(0, 0, 0, 0.35);
+  position: relative;
 }
 
 .seg:hover {
@@ -1635,6 +1636,52 @@ h2 {
   display: flex;
   gap: 8px;
   margin-top: 12px;
+}
+
+/* Sidecar/local persistence badge inside the annotation modal */
+.annotation-sidecar-badge,
+.annotation-local-badge {
+  font-size: 11px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.annotation-sidecar-badge {
+  background: #0e2a1a;
+  border: 1px solid #2da44e;
+  color: #3fb950;
+}
+
+.annotation-local-badge {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.annotation-sidecar-path {
+  font-family: monospace;
+  font-size: 10px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+/* Annotation dot on context-bar segments */
+.seg-annotated { position: relative; }
+
+.seg-note-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #fff;
+  opacity: 0.85;
+  pointer-events: none;
 }
 
 button.danger {

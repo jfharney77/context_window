@@ -18,7 +18,7 @@ function heatColor(frac) {
 // of tokens AND expensive per character" — the prime rewrite target. This is
 // the complement of the standalone TokenDensityHeatmap below (which uses
 // char-proportional widths to show which text regions are dense).
-export default function ContextBar({ state, selected, onSelect, roleTheme }) {
+export default function ContextBar({ state, selected, onSelect, roleTheme, annotations = {}, onAnnotate }) {
   const [showDensity, setShowDensity] = useState(false)
   const window_ = state.context_window_tokens ?? 0
 
@@ -48,7 +48,8 @@ export default function ContextBar({ state, selected, onSelect, roleTheme }) {
       <h2>Context window layout</h2>
       <p className="hint">
         Each block is one message, in the order it sits in the context. Width = token share.
-        Click a block to drill down, or use <kbd>←</kbd>/<kbd>→</kbd> to step between blocks.
+        Click to drill down, double-click to annotate, or use <kbd>←</kbd>/<kbd>→</kbd> to step.
+        Annotated blocks show a small dot.
       </p>
       {state.tokenizer_approximate && (
         <div className="approx-badge" title={state.tokenizer}>
@@ -68,14 +69,18 @@ export default function ContextBar({ state, selected, onSelect, roleTheme }) {
           const densityHint = info
             ? `\nDensity: ${info.density.toFixed(3)} tok/char`
             : ''
+          const hasNote = Boolean(annotations[m.index])
           return (
             <div
               key={m.index}
-              className={`seg ${selected?.index === m.index ? 'active' : ''}`}
+              className={`seg ${selected?.index === m.index ? 'active' : ''}${hasNote ? ' seg-annotated' : ''}`}
               style={{ width: segWidth(m.tokens, window_), background: bg }}
-              title={`#${m.index} ${m.role}${m.tool_name ? ` (${m.tool_name})` : ''} — ${fmt(m.tokens)} tokens${densityHint}\n${m.preview}`}
+              title={`#${m.index} ${m.role}${m.tool_name ? ` (${m.tool_name})` : ''} — ${fmt(m.tokens)} tokens${densityHint}\n${m.preview}${hasNote ? `\n📝 ${annotations[m.index]}` : ''}`}
               onClick={() => onSelect(m)}
-            />
+              onDoubleClick={onAnnotate ? (e) => { e.stopPropagation(); onAnnotate(m.index) } : undefined}
+            >
+              {hasNote && <span className="seg-note-dot" aria-hidden="true" />}
+            </div>
           )
         })}
         <div

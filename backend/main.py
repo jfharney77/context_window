@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -2301,6 +2302,102 @@ def replay_step(step: int, session: "Session" = Depends(get_session),
         "replay_step": step,
         "replay_total": n,
     }
+
+
+# ---------------------------------------------------------------------------
+# Annotation sidecar — sticky notes on message segments, persisted to disk
+# ---------------------------------------------------------------------------
+# Notes are stored in a JSON sidecar file alongside the state.json so multiple
+# reviewers sharing the same filesystem see the same annotations. The sidecar
+# path is derived automatically: state.json → state.annotations.json.
+
+def _sidecar_path(state_path: Path) -> Path:
+    return state_path.parent / (state_path.stem + ".annotations.json")
+
+
+class AnnotationNote(BaseModel):
+    path: str           # abs path to the state.json
+    message_index: int
+    text: str           # empty string = delete this note
+
+
+def _read_sidecar(sidecar: Path) -> dict:
+    if not sidecar.is_file():
+        return {}
+    try:
+        data = json.loads(sidecar.read_text())
+        return data.get("notes", {}) if isinstance(data, dict) else {}
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def _write_sidecar(sidecar: Path, notes: dict, state_path: Path) -> None:
+    payload = {
+        "notes": notes,
+        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "state_path": str(state_path),
+    }
+    fd, tmp_path = tempfile.mkstemp(dir=sidecar.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, sidecar)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+@app.get("/api/annotations")
+def get_annotations(path: str, _auth: None = Depends(_verify_api_key)):
+    """Return all annotation notes for a state.json (reads sidecar file).
+
+    Returns ``{notes: {<index>: <text>}, updated_at, sidecar_path}``.
+    ``notes`` is empty when no sidecar exists yet.
+    """
+    state_path = _validate_path(path)
+    sidecar = _sidecar_path(state_path)
+    notes = _read_sidecar(sidecar)
+    updated_at = None
+    if sidecar.is_file():
+        try:
+            raw = json.loads(sidecar.read_text())
+            updated_at = raw.get("updated_at") if isinstance(raw, dict) else None
+        except (json.JSONDecodeError, OSError):
+            pass
+    return {"notes": notes, "updated_at": updated_at, "sidecar_path": str(sidecar)}
+
+
+@app.put("/api/annotations")
+def upsert_annotation(req: AnnotationNote, _auth: None = Depends(_verify_api_key)):
+    """Upsert (or delete) one annotation note in the sidecar file.
+
+    An empty ``text`` removes the note for that message index. The sidecar is
+    written atomically (temp + os.replace) so concurrent reads never see a
+    partial file.
+    """
+    state_path = _validate_path(req.path)
+    sidecar = _sidecar_path(state_path)
+    _validate_path(str(sidecar))  # confirm sidecar is also within allowed dirs
+
+    notes = _read_sidecar(sidecar)
+    key = str(req.message_index)
+    if req.text.strip():
+        notes[key] = req.text.strip()
+    else:
+        notes.pop(key, None)
+
+    _write_sidecar(sidecar, notes, state_path)
+    audit_log.info("annotation upsert path=%s index=%d", state_path, req.message_index)
+
+    # Return the updated sidecar timestamp.
+    try:
+        updated_at = json.loads(sidecar.read_text()).get("updated_at")
+    except (json.JSONDecodeError, OSError):
+        updated_at = None
+    return {"notes": notes, "updated_at": updated_at, "sidecar_path": str(sidecar)}
 
 
 @app.get("/api/sibling_runs")
