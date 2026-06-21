@@ -1421,6 +1421,60 @@ markup. No backend change — everything the figure needs is already in `state`.
 
 ---
 
+# [Polish] Export to PNG/SVG — polish pass (dark mode, copy, scale picker)
+
+Three improvements to the export controls added in the previous slice
+(`ExportImage.jsx`, `styles.css`). No backend changes.
+
+## What changed
+
+### 1. Dark-mode SVG (`buildSvg` option `{ dark: true }`)
+
+`buildSvg` now accepts a `{ dark }` option. A `THEMES` map holds two palettes —
+`light` (white background, slate text, the existing defaults) and `dark`
+(`#0d1117` background, `#e6edf3` title, `#c9d1d9` legend, `#8b949e` sub —
+matching the app's GitHub-dark palette). The free-space block switches from the
+pale slate it uses in light mode to the dark `#1f2937` fill so it stays
+visually distinct on the dark background. Category/role colors are
+theme-constant (they read on either background). A **Dark** checkbox in the
+export controls row selects the variant.
+
+### 2. Copy SVG to clipboard (`📋 Copy SVG`)
+
+`onCopySvg` writes the SVG source text to the clipboard via
+`navigator.clipboard.writeText`, falling back to a hidden `<textarea>` +
+`execCommand('copy')` for plain-HTTP localhost (where the Clipboard API is
+absent). The button shows transient feedback: `📋 Copy SVG` → `✓ Copied!` /
+`✗ Failed`, reverting after 1.8 s — the same pattern as the existing
+`CopyButton` in `MessageDetail`. This is the fastest path for pasting a diagram
+into a GitHub issue, Notion page, or Slack (tools that render inline SVG).
+
+### 3. PNG scale picker (1×/2×/4×)
+
+A compact `<select>` beside the PNG button lets you choose 1× (screen
+resolution), 2× (default, Retina-class), or 4× (slide deck / large print).
+`onPng` uses `pngScale` instead of the hardcoded 2. The canvas fill and
+`setTransform` were already theme-aware (they read `darkSvg`), so a 4× dark
+PNG works without extra wiring.
+
+### CSS (`styles.css`)
+
+Added `.export-image-opt` (the Dark checkbox label — small muted text, flex
+row with gap) and `.export-scale-select` (styled to match the app's dark
+surface/border variables) under the existing `.export-image` block.
+
+## What remains
+
+- Exports the context-bar + legend only; capturing the density heatmap or
+  velocity panels would need additional SVG composition.
+- `navigator.clipboard.write()` (with `ClipboardItem` + a PNG blob) could be
+  added to copy a raster image directly to the clipboard for pasting into
+  image-only contexts; deferred because browser support is still uneven.
+- Build not run here (sandbox blocked `vite build`/`node`); changes follow the
+  existing `ExportImage` / CSS conventions and introduce no new dependencies.
+
+---
+
 # [Polish] Token density heatmap overlay — enhancements
 
 ## Summary
