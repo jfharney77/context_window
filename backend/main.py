@@ -49,6 +49,18 @@ NOTION_VERSION: str = os.environ.get("NOTION_VERSION", "2022-06-28")
 RATE_LIMIT_DEFAULT: str = os.environ.get("RATE_LIMIT_DEFAULT", "60/minute")
 RATE_LIMIT_HEAVY: str = os.environ.get("RATE_LIMIT_HEAVY", "10/minute")
 MAX_CONTENT_SIZE: int = int(os.environ.get("MAX_CONTENT_SIZE", str(50 * 1024 * 1024)))
+# State-file size pre-check: above this byte threshold a load is flagged as
+# "large" so the UI can warn (with an estimated parse time) before committing to
+# a parse that would otherwise freeze the page for seconds. Advisory only — the
+# hard cap is MAX_CONTENT_SIZE; this just gives the user a heads-up. Default 10 MB.
+STATE_SIZE_WARN_BYTES: int = int(os.environ.get("STATE_SIZE_WARN_BYTES", str(10 * 1024 * 1024)))
+# Rough JSON-parse + tokenize throughput used to turn a byte count into an
+# estimated parse time for the warning. Calibrated conservatively (tokenization
+# dominates and varies with content); env-tunable so operators can match their
+# hardware. Must stay > 0.
+STATE_PARSE_BYTES_PER_SEC: float = max(
+    1.0, float(os.environ.get("STATE_PARSE_BYTES_PER_SEC", str(8 * 1024 * 1024)))
+)
 _ALLOWED_PATHS: list[Path] = [
     Path(p).resolve()
     for p in os.environ.get(
@@ -339,6 +351,46 @@ def _validate_path(raw: str) -> Path:
         except ValueError:
             continue
     raise HTTPException(403, f"Path not within allowed directories")
+
+
+def _size_precheck(size_bytes: int, *, filename: str | None = None) -> dict:
+    """Describe a would-be load by size, flagging large files with a parse-time hint.
+
+    Returns the byte/MB size, whether it crosses ``STATE_SIZE_WARN_BYTES``, an
+    estimated parse time (``STATE_PARSE_BYTES_PER_SEC`` calibration), whether it
+    exceeds the hard ``MAX_CONTENT_SIZE`` cap, and a human-readable ``warning``
+    string (``None`` when the file is comfortably small). The frontend uses this
+    to warn before parsing so a multi-megabyte transcript can't silently freeze
+    the UI; the same shape is computed locally from ``File.size`` for uploads.
+    """
+    size_bytes = max(0, int(size_bytes))
+    exceeds = size_bytes > STATE_SIZE_WARN_BYTES
+    too_large = size_bytes > MAX_CONTENT_SIZE
+    est_seconds = round(size_bytes / STATE_PARSE_BYTES_PER_SEC, 1)
+    size_mb = round(size_bytes / (1024 * 1024), 2)
+    warning: str | None = None
+    if too_large:
+        warning = (
+            f"{size_mb} MB exceeds the {MAX_CONTENT_SIZE // (1024 * 1024)} MB limit "
+            f"and cannot be loaded."
+        )
+    elif exceeds:
+        warning = (
+            f"{size_mb} MB is a large transcript and may take about "
+            f"{est_seconds:g}s to parse — the page may be unresponsive while it loads."
+        )
+    return {
+        "filename": filename,
+        "size_bytes": size_bytes,
+        "size_mb": size_mb,
+        "threshold_bytes": STATE_SIZE_WARN_BYTES,
+        "threshold_mb": round(STATE_SIZE_WARN_BYTES / (1024 * 1024), 2),
+        "max_bytes": MAX_CONTENT_SIZE,
+        "exceeds_threshold": exceeds,
+        "exceeds_max": too_large,
+        "estimated_parse_seconds": est_seconds,
+        "warning": warning,
+    }
 
 
 # Module-level default tokenizer, used only as the fallback default argument of
@@ -1146,6 +1198,37 @@ def delete_session(sid: str, _auth: None = Depends(_verify_api_key)):
     _watch_sessions.pop(sid, None)  # drop watch bookkeeping + retok snapshots
     audit_log.info("session delete id=%s", sid)
     return {"deleted": True, "cleared": False, "session_id": sid}
+
+
+@app.get("/api/settings/size_precheck")
+def get_size_precheck_settings(_auth: None = Depends(_verify_api_key)):
+    """Report the large-file warning threshold and parse-time calibration.
+
+    Lets the UI run the same size pre-check locally on an uploaded ``File`` (whose
+    byte size it already knows) without a round-trip, and warn before reading a
+    multi-megabyte transcript into memory.
+    """
+    return {
+        "threshold_bytes": STATE_SIZE_WARN_BYTES,
+        "threshold_mb": round(STATE_SIZE_WARN_BYTES / (1024 * 1024), 2),
+        "max_bytes": MAX_CONTENT_SIZE,
+        "max_mb": MAX_CONTENT_SIZE // (1024 * 1024),
+        "parse_bytes_per_sec": STATE_PARSE_BYTES_PER_SEC,
+    }
+
+
+@app.get("/api/precheck")
+def precheck_state(path: str, _auth: None = Depends(_verify_api_key)):
+    """Stat a server-side state.json and flag it if it's large, before parsing.
+
+    Cheap ``stat`` only — no read or parse — so the UI can warn the user (with an
+    estimated parse time) before kicking off a `/api/load`/`/api/load_stream`
+    that could otherwise freeze the page on a very large file.
+    """
+    target = _validate_path(path)
+    if not target.is_file():
+        raise HTTPException(404, f"File not found: {target}")
+    return _size_precheck(target.stat().st_size, filename=target.name)
 
 
 @app.post("/api/load")

@@ -2945,3 +2945,47 @@ blocked in this sandbox and was not run here; run `cd backend && .venv/bin/pytho
 **Remaining / future work:** the metrics are pull-only and reflect whatever
 sessions are currently loaded; there is no historical retention or per-tool-call
 breakdown yet, and no frontend surfacing of the endpoint URL.
+
+## [Robustness] State-file size pre-check
+
+Before parsing a state.json, the size is now checked against a configurable
+threshold (default 10 MB) and the user is warned — with an estimated parse
+time — so a very large transcript can't silently freeze the UI mid-load.
+
+**Backend:**
+- New config: `STATE_SIZE_WARN_BYTES` (default 10 MB, env-tunable) and
+  `STATE_PARSE_BYTES_PER_SEC` (parse+tokenize throughput calibration, default
+  8 MB/s) used to turn a byte count into an estimated parse time.
+- `_size_precheck(size_bytes, filename=)` helper returns size (bytes + MB), the
+  threshold, whether the file crosses the warn threshold and/or the hard
+  `MAX_CONTENT_SIZE` cap, an `estimated_parse_seconds`, and a human-readable
+  `warning` (`None` when comfortably small).
+- `GET /api/precheck?path=…` stats a server-side file (cheap `stat`, no read or
+  parse) so the UI can warn before kicking off `/api/load`/`/api/load_stream`.
+- `GET /api/settings/size_precheck` publishes the threshold + parse calibration
+  so the frontend can run the same check locally on an uploaded `File` (whose
+  byte size it already knows) without reading it into memory first.
+
+**Frontend (App.jsx):**
+- `confirmLargeLoad(info)` shows a `window.confirm` with the size and estimated
+  parse time before proceeding; `precheckUpload(file)` computes the same shape
+  locally from `file.size` + the published settings.
+- `loadStream` now calls `/api/precheck` before parsing; `loadFile` (upload /
+  drag-drop) runs `precheckUpload` and hard-blocks files over `MAX_CONTENT_SIZE`
+  (which the upload endpoint would 413 anyway). The pre-check is advisory: if the
+  network call fails, the load proceeds as before.
+
+**Tests:** added `test_size_precheck_settings_reports_threshold`,
+`test_precheck_small_file_has_no_warning`, `test_precheck_large_file_warns_with_estimate`,
+`test_precheck_missing_file_404`, and `test_size_precheck_helper_flags_over_max`
+to `backend/test_main.py`.
+
+**Not run here:** pytest and the frontend `vite`/`esbuild` build require approval
+in this sandbox and were not executed. Backend is pure-Python additions following
+the existing settings/endpoint conventions; the frontend change is plain JS.
+Run `cd backend && .venv/bin/python -m pytest -v -k precheck` and
+`cd frontend && npx vite build` to confirm.
+
+**Remaining / future work:** the parse-time estimate is a single throughput
+constant rather than a per-content-type model, and the warning is a blocking
+`window.confirm` rather than an inline dismissible banner.

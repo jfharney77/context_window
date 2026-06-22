@@ -372,6 +372,51 @@ export default function App() {
     }
   }
 
+  // Size pre-check: warn before parsing a large transcript so a multi-megabyte
+  // file can't silently freeze the page. `info` is the /api/precheck shape (or
+  // the locally-computed equivalent for uploads). Returns true to proceed, false
+  // if the user cancels (or, when `hardBlock`, the file is over the hard limit).
+  function confirmLargeLoad(info, { hardBlock = false } = {}) {
+    if (!info || !info.exceeds_threshold) return true
+    if (hardBlock && info.exceeds_max) {
+      setError(info.warning)
+      return false
+    }
+    const msg =
+      `${info.size_mb} MB is a large transcript and may take about ` +
+      `${info.estimated_parse_seconds}s to parse — the page may be unresponsive ` +
+      `while it loads.\n\nLoad anyway?`
+    return window.confirm(msg)
+  }
+
+  // Compute the size pre-check locally for an uploaded File (whose byte size we
+  // already know) using the server's published threshold + parse calibration, so
+  // we can warn without first reading the whole file into memory. Returns null
+  // (no warning) on a small file or if the settings fetch fails.
+  async function precheckUpload(file) {
+    try {
+      const res = await fetch(withSession('/api/settings/size_precheck'))
+      if (!res.ok) return null
+      const s = await res.json()
+      const exceedsThreshold = file.size > s.threshold_bytes
+      const exceedsMax = file.size > s.max_bytes
+      if (!exceedsThreshold && !exceedsMax) return null
+      const sizeMb = Math.round((file.size / 1048576) * 100) / 100
+      return {
+        size_mb: sizeMb,
+        estimated_parse_seconds: Math.round((file.size / s.parse_bytes_per_sec) * 10) / 10,
+        exceeds_threshold: exceedsThreshold,
+        exceeds_max: exceedsMax,
+        max_bytes: s.max_bytes,
+        warning: exceedsMax
+          ? `${sizeMb} MB exceeds the ${s.max_mb} MB limit and cannot be loaded.`
+          : null,
+      }
+    } catch {
+      return null
+    }
+  }
+
   async function load(p) {
     beginLoad()
     try {
@@ -399,7 +444,13 @@ export default function App() {
   // usable frame (proxy/transport issue). The matching `/api/load_stream`
   // endpoint commits the same singleton state `/api/load` does, so per-token
   // drill-down works once the stream completes.
-  function loadStream(p) {
+  async function loadStream(p) {
+    // Stat the file first so we can warn on a large transcript before kicking off
+    // the parse. The pre-check is advisory — if it fails, we just proceed.
+    try {
+      const res = await fetch(withSession(`/api/precheck?path=${encodeURIComponent(p)}`))
+      if (res.ok && !confirmLargeLoad(await res.json())) return
+    } catch { /* precheck unavailable — proceed to load */ }
     beginLoad()
     let partial = null
     let done = false // set on complete/error so onerror knows not to re-load
@@ -473,6 +524,7 @@ export default function App() {
   // browser and POST its text to /api/load_content (no server-visible path).
   async function loadFile(file) {
     if (!file) return
+    if (!confirmLargeLoad(await precheckUpload(file), { hardBlock: true })) return
     beginLoad()
     try {
       const text = await file.text()

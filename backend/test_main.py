@@ -152,6 +152,53 @@ def test_fallback_multiplier_changes_estimate_after_reload(client, tmp_path, mon
     main.resolve_tokenizer.cache_clear()
 
 
+# --- state-file size pre-check ---------------------------------------------
+
+def test_size_precheck_settings_reports_threshold(client):
+    s = client.get("/api/settings/size_precheck")
+    assert s.status_code == 200
+    body = s.json()
+    assert body["threshold_bytes"] == main.STATE_SIZE_WARN_BYTES
+    assert body["max_bytes"] == main.MAX_CONTENT_SIZE
+    assert body["parse_bytes_per_sec"] > 0
+
+
+def test_precheck_small_file_has_no_warning(client, tmp_path):
+    path = write_state(tmp_path, {"model": "gpt-4o", "messages": []})
+    r = client.get("/api/precheck", params={"path": path})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["exceeds_threshold"] is False
+    assert body["warning"] is None
+    assert body["size_bytes"] > 0
+
+
+def test_precheck_large_file_warns_with_estimate(client, tmp_path, monkeypatch):
+    # Drop the warn threshold below the sample's size so it trips without having
+    # to write a real multi-megabyte file.
+    monkeypatch.setattr(main, "STATE_SIZE_WARN_BYTES", 1)
+    path = write_state(tmp_path, {"model": "gpt-4o", "messages": []})
+    body = client.get("/api/precheck", params={"path": path}).json()
+    assert body["exceeds_threshold"] is True
+    assert body["estimated_parse_seconds"] >= 0
+    assert "parse" in body["warning"]
+
+
+def test_precheck_missing_file_404(client, tmp_path):
+    r = client.get("/api/precheck", params={"path": str(tmp_path / "nope.json")})
+    assert r.status_code == 404
+
+
+def test_size_precheck_helper_flags_over_max(monkeypatch):
+    monkeypatch.setattr(main, "MAX_CONTENT_SIZE", 100)
+    monkeypatch.setattr(main, "STATE_SIZE_WARN_BYTES", 10)
+    info = main._size_precheck(500, filename="big.json")
+    assert info["exceeds_max"] is True
+    assert info["exceeds_threshold"] is True
+    assert "exceeds" in info["warning"]
+    assert info["filename"] == "big.json"
+
+
 # --- per-message schema validation (clear 400s, no crash) ------------------
 
 def test_non_dict_message_entry_returns_400(client, tmp_path):
