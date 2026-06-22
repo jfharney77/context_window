@@ -184,6 +184,9 @@ export default function App() {
   const [showCost, setShowCost] = useState(true)
   // Top-5 most expensive messages sidebar
   const [showTopMessages, setShowTopMessages] = useState(false)
+  // "Share via Gist" status: null | {msg, url, ok} for a transient confirmation.
+  const [gistStatus, setGistStatus] = useState(null)
+  const [gistBusy, setGistBusy] = useState(false)
   // Bookmarks — pinned message indices for quick jump navigation.
   const [bookmarks, setBookmarks] = useState(loadBookmarks)
   // Annotation layer
@@ -560,6 +563,40 @@ export default function App() {
       URL.revokeObjectURL(url)
     } catch (e) {
       setError(e.message)
+    }
+  }
+
+  // One-click share: POST the loaded state to the backend, which creates a
+  // GitHub Gist (server-side token) and returns its URL. We copy the URL to the
+  // clipboard so it's ready to paste. `mode` is 'summary' (sanitised, no message
+  // bodies) or 'full' (raw state.json).
+  async function shareGist(mode = 'summary') {
+    setGistBusy(true)
+    setGistStatus(null)
+    try {
+      const res = await fetch('/api/export_gist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || res.statusText)
+      let copied = false
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(data.url)
+          copied = true
+        }
+      } catch { /* clipboard blocked — still show the URL below */ }
+      setGistStatus({
+        ok: true,
+        url: data.url,
+        msg: copied ? 'Gist created — URL copied to clipboard' : 'Gist created',
+      })
+    } catch (e) {
+      setGistStatus({ ok: false, msg: e.message })
+    } finally {
+      setGistBusy(false)
     }
   }
 
@@ -1048,6 +1085,31 @@ export default function App() {
                   ⬇ Export CSV
                 </a>
                 <ExportImage state={state} roleTheme={roleTheme} />
+                <button
+                  type="button"
+                  className="ghost export-btn"
+                  onClick={() => shareGist('summary')}
+                  disabled={gistBusy}
+                  title="Create a secret GitHub Gist with a sanitised summary (no message bodies) and copy its URL to the clipboard"
+                >
+                  {gistBusy ? '… Sharing' : '🔗 Share via Gist'}
+                </button>
+                {gistStatus && (
+                  <span
+                    className={`gist-status ${gistStatus.ok ? 'ok' : 'err'}`}
+                    role="status"
+                  >
+                    {gistStatus.msg}
+                    {gistStatus.url && (
+                      <>
+                        {' '}
+                        <a href={gistStatus.url} target="_blank" rel="noopener noreferrer">
+                          {gistStatus.url}
+                        </a>
+                      </>
+                    )}
+                  </span>
+                )}
                 {estimatedCost !== null && showCost && (
                   <span className="cost-chip" title={`$${pricePerKTok(state.model)}/1k input tokens`}>
                     ~${estimatedCost < 0.001 ? estimatedCost.toFixed(5) : estimatedCost.toFixed(4)} est. cost

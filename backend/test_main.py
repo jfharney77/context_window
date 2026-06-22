@@ -764,6 +764,111 @@ def test_export_markdown_fence_survives_backticks_in_content(client, tmp_path):
     assert "print(1)" in md
 
 
+# --- gist export -----------------------------------------------------------
+
+class _FakeResp:
+    """Minimal stand-in for httpx.Response used to stub the Gist API."""
+    def __init__(self, status_code, json_body):
+        self.status_code = status_code
+        self._json = json_body
+        self.headers = {"content-type": "application/json"}
+        self.reason_phrase = "OK" if status_code < 400 else "Error"
+
+    def json(self):
+        return self._json
+
+
+def test_export_gist_requires_loaded_state(client, monkeypatch):
+    monkeypatch.setattr(main, "GIST_TOKEN", "tok")
+    main._SESSIONS[main.DEFAULT_SESSION_ID] = main.Session(id=main.DEFAULT_SESSION_ID)
+    r = client.post("/api/export_gist", json={})
+    assert r.status_code == 400
+
+
+def test_export_gist_unconfigured_returns_501(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "GIST_TOKEN", "")
+    load(client, tmp_path, {"model": "gpt-4o", "messages": [{"role": "ai", "content": "hi"}]})
+    r = client.post("/api/export_gist", json={})
+    assert r.status_code == 501
+    assert "GIST_TOKEN" in r.json()["detail"]
+
+
+def test_export_gist_summary_omits_message_bodies(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "GIST_TOKEN", "tok")
+    captured = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        captured["url"] = url
+        captured["payload"] = json
+        captured["headers"] = headers
+        return _FakeResp(201, {"html_url": "https://gist.github.com/abc", "id": "abc"})
+
+    import httpx
+    monkeypatch.setattr(httpx, "post", fake_post)
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [{"role": "human", "content": "SECRET-PROMPT-TEXT"}],
+    })
+    r = client.post("/api/export_gist", json={"mode": "summary"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["url"] == "https://gist.github.com/abc"
+    assert body["mode"] == "summary"
+    # The token is sent as a Bearer header server-side, never echoed back.
+    assert captured["headers"]["Authorization"] == "Bearer tok"
+    # Sanitised summary must not carry the message body.
+    files = captured["payload"]["files"]
+    (content,) = (f["content"] for f in files.values())
+    assert "SECRET-PROMPT-TEXT" not in content
+    assert "Context Window Summary" in content
+    assert captured["payload"]["public"] is False
+
+
+def test_export_gist_full_uploads_state_json(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "GIST_TOKEN", "tok")
+    captured = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        captured["payload"] = json
+        return _FakeResp(201, {"html_url": "https://gist.github.com/xyz", "id": "xyz"})
+
+    import httpx
+    monkeypatch.setattr(httpx, "post", fake_post)
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [{"role": "human", "content": "FULL-BODY-TEXT"}],
+    })
+    r = client.post("/api/export_gist", json={"mode": "full"})
+    assert r.status_code == 200
+    assert r.json()["filename"].endswith(".json")
+    files = captured["payload"]["files"]
+    (content,) = (f["content"] for f in files.values())
+    # Raw state is uploaded verbatim, but the internal _loaded_path is stripped.
+    assert "FULL-BODY-TEXT" in content
+    assert "_loaded_path" not in content
+
+
+def test_export_gist_rejects_bad_mode(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "GIST_TOKEN", "tok")
+    load(client, tmp_path, {"model": "gpt-4o", "messages": [{"role": "ai", "content": "hi"}]})
+    r = client.post("/api/export_gist", json={"mode": "nonsense"})
+    assert r.status_code == 400
+
+
+def test_export_gist_surfaces_github_error(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "GIST_TOKEN", "tok")
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        return _FakeResp(422, {"message": "Validation Failed"})
+
+    import httpx
+    monkeypatch.setattr(httpx, "post", fake_post)
+    load(client, tmp_path, {"model": "gpt-4o", "messages": [{"role": "ai", "content": "hi"}]})
+    r = client.post("/api/export_gist", json={})
+    assert r.status_code == 502
+    assert "Validation Failed" in r.json()["detail"]
+
+
 # --- message retry planner -------------------------------------------------
 
 def test_retry_planner_no_state_returns_400(client):

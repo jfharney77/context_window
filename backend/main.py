@@ -34,6 +34,10 @@ CORS_ORIGINS: list[str] = [
     ).split(",")
     if o.strip()
 ]
+# GitHub token used (server-side only) to create Gists for the "Share via Gist"
+# export. Read from the environment so the secret never reaches the browser.
+# GIST_TOKEN takes precedence; GITHUB_TOKEN is accepted as a common fallback.
+GIST_TOKEN: str = os.environ.get("GIST_TOKEN", "") or os.environ.get("GITHUB_TOKEN", "")
 RATE_LIMIT_DEFAULT: str = os.environ.get("RATE_LIMIT_DEFAULT", "60/minute")
 RATE_LIMIT_HEAVY: str = os.environ.get("RATE_LIMIT_HEAVY", "10/minute")
 MAX_CONTENT_SIZE: int = int(os.environ.get("MAX_CONTENT_SIZE", str(50 * 1024 * 1024)))
@@ -2596,6 +2600,152 @@ def export_csv(session: "Session" = Depends(get_session),
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+# ---------------------------------------------------------------------------
+# GitHub Gist export — one-click share of the loaded context window
+# ---------------------------------------------------------------------------
+
+def _render_gist_summary(full_messages: list[dict], summary: dict) -> str:
+    """Render a *sanitised* markdown summary that omits message bodies.
+
+    Same stats block and per-category table as the full transcript, plus a
+    per-message table of role/category/tokens — but no message ``text``, so a
+    shared Gist never leaks conversation content (prompts, tool output, PII).
+    This is the default Gist payload; ``mode="full"`` opts into the raw state.
+    """
+    used = summary["used_tokens"]
+    window = summary["context_window_tokens"]
+    approx = "  _(approximate)_" if summary["tokenizer_approximate"] else ""
+    lines: list[str] = [
+        "# Context Window Summary", "",
+        f"- **Model:** {summary['model']}",
+        f"- **Tokenizer:** {summary['tokenizer']}{approx}",
+        f"- **Context window:** {window:,} tokens",
+        f"- **Used:** {used:,} tokens ({summary['pct_used']}%)",
+        f"- **Free:** {summary['free_tokens']:,} tokens",
+        f"- **Messages:** {len(full_messages)}",
+    ]
+    if summary.get("timestamp"):
+        lines.append(f"- **Source timestamp:** {summary['timestamp']}")
+    if summary.get("tools"):
+        lines.append(f"- **Tools:** {', '.join(summary['tools'])}")
+    lines.append(f"- **Exported:** {datetime.now(timezone.utc).isoformat(timespec='seconds')}")
+    lines += ["", "_Message bodies are omitted from this summary; only token "
+              "statistics are shared._", ""]
+
+    totals = summary["totals_by_category"]
+    if totals:
+        lines += ["## Token usage by category", "",
+                  "| Category | Tokens | % of used |", "| --- | ---: | ---: |"]
+        for cat, n in sorted(totals.items(), key=lambda kv: kv[1], reverse=True):
+            label = _MD_CATEGORY_LABELS.get(cat, cat)
+            pct = round(100 * n / used, 1) if used else 0
+            lines.append(f"| {label} | {n:,} | {pct}% |")
+        lines.append("")
+
+    lines += ["## Messages", "",
+              "| # | Role | Category | Tokens | % of used |",
+              "| ---: | --- | --- | ---: | ---: |"]
+    for m in full_messages:
+        label = _MD_CATEGORY_LABELS.get(m["category"], m["category"])
+        pct = round(100 * m["tokens"] / used, 1) if used else 0
+        role = m.get("role") or ""
+        lines.append(f"| {m['index'] + 1} | {role} | {label} | {m['tokens']:,} | {pct}% |")
+    lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+class ExportGistRequest(BaseModel):
+    """Options for the GitHub Gist export of the currently-loaded state.
+
+    ``mode`` selects the payload: ``"summary"`` (default) shares a sanitised
+    markdown summary with no message bodies; ``"full"`` uploads the raw
+    state.json. ``public`` creates a public Gist (default secret/unlisted).
+    """
+    mode: str = "summary"
+    public: bool = False
+    description: str | None = None
+
+
+@app.post("/api/export_gist")
+@limiter.limit(RATE_LIMIT_HEAVY)
+def export_gist(request: Request, req: ExportGistRequest,
+                session: "Session" = Depends(get_session),
+                _auth: None = Depends(_verify_api_key)):
+    """Create a GitHub Gist from the loaded context window and return its URL.
+
+    The GitHub token is read from the server environment (``GIST_TOKEN`` or
+    ``GITHUB_TOKEN``) and never crosses the wire to the browser. Two payloads:
+    ``mode="summary"`` (default) shares a sanitised, body-free markdown summary;
+    ``mode="full"`` uploads the raw state.json. Returns ``{url, id, mode,
+    public, filename}`` — the frontend copies ``url`` to the clipboard.
+    """
+    if not session.messages:
+        raise HTTPException(400, "No state loaded")
+    if not GIST_TOKEN:
+        raise HTTPException(
+            501,
+            "Gist export is not configured: set the GIST_TOKEN (or GITHUB_TOKEN) "
+            "environment variable to a GitHub token with the 'gist' scope.",
+        )
+    mode = (req.mode or "summary").lower()
+    if mode not in ("summary", "full"):
+        raise HTTPException(400, f"mode must be 'summary' or 'full', got {req.mode!r}")
+
+    summary, full_messages, _ = _build_summary(session.state)
+    model = summary.get("model", "model")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    if mode == "full":
+        raw = {k: v for k, v in session.state.items() if k != "_loaded_path"}
+        content = json.dumps(raw, ensure_ascii=False, indent=2)
+        filename = f"context-{_slug(model)}-{stamp}.json"
+    else:
+        content = _render_gist_summary(full_messages, summary)
+        filename = f"context-{_slug(model)}-{stamp}.md"
+
+    description = req.description or (
+        f"Context window — {model} · {summary['used_tokens']:,}/"
+        f"{summary['context_window_tokens']:,} tokens ({summary['pct_used']}%)"
+    )
+    payload = {
+        "description": description,
+        "public": bool(req.public),
+        "files": {filename: {"content": content}},
+    }
+
+    import httpx
+    try:
+        resp = httpx.post(
+            "https://api.github.com/gists",
+            json=payload,
+            headers={
+                "Authorization": f"Bearer {GIST_TOKEN}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+            timeout=15.0,
+        )
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"Could not reach GitHub Gist API: {e}")
+    if resp.status_code == 401:
+        raise HTTPException(502, "GitHub rejected the token (401) — check GIST_TOKEN has the 'gist' scope.")
+    if resp.status_code != 201:
+        # Surface GitHub's message but not the token; cap length for the UI.
+        detail = (resp.json().get("message") if resp.headers.get("content-type", "").startswith("application/json") else resp.text) or resp.reason_phrase
+        raise HTTPException(502, f"GitHub Gist API error ({resp.status_code}): {str(detail)[:200]}")
+
+    body = resp.json()
+    url = body.get("html_url")
+    audit_log.info("export_gist session=%s mode=%s public=%s id=%s",
+                   session.id, mode, bool(req.public), body.get("id"))
+    return {
+        "url": url,
+        "id": body.get("id"),
+        "mode": mode,
+        "public": bool(req.public),
+        "filename": filename,
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -369,6 +369,24 @@ button.ghost {
   margin-left: 0;
 }
 
+/* Transient confirmation shown after a "Share via Gist" click. */
+.meta .gist-status {
+  align-self: center;
+  font-size: 12px;
+  max-width: 320px;
+  overflow-wrap: anywhere;
+}
+.meta .gist-status.ok {
+  color: var(--ok, #2e7d32);
+}
+.meta .gist-status.err {
+  color: var(--err, #c62828);
+}
+.meta .gist-status a {
+  color: inherit;
+  text-decoration: underline;
+}
+
 /* Dark/light toggle label next to the export buttons */
 .export-image-opt {
   display: inline-flex;

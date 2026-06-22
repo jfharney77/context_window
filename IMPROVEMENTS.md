@@ -2631,3 +2631,46 @@ monkeypatch, so the edit targets the caller's own loaded state.
   plain JSX + CSS following established conventions. Backend `pytest` is also
   blocked in this environment, but the partial-retokenize suite already exists
   and is unchanged by this frontend-only slice.
+
+## [Integration] GitHub Gist export — one-click "Share via Gist"
+
+Added a **🔗 Share via Gist** button (next to Export Markdown/CSV/Image) that
+uploads the loaded context window to a GitHub Gist and copies the resulting URL
+to the clipboard, so a run can be shared without manually creating a file.
+
+**Backend** (`backend/main.py`):
+- `POST /api/export_gist {"mode": "summary"|"full", "public": false}` →
+  `{url, id, mode, public, filename}`. Creates the Gist via the GitHub REST API
+  (`POST https://api.github.com/gists`) with `httpx` (already a transitive dep).
+- The GitHub token is read **server-side only** from `GIST_TOKEN` (or
+  `GITHUB_TOKEN`) — it never reaches the browser. When unset the endpoint returns
+  `501` with a clear "set GIST_TOKEN" message and the UI reports it gracefully.
+- **Default `mode="summary"` is sanitised**: a new `_render_gist_summary` emits
+  window stats + per-category table + a per-message token table **with message
+  bodies omitted**, so a shared Gist can't leak prompts/tool output/PII.
+  `mode="full"` opts into uploading the raw `state.json` (with the internal
+  `_loaded_path` stripped).
+- Reuses existing helpers (`_build_summary`, `_slug`, `_MD_CATEGORY_LABELS`),
+  rate-limited under `RATE_LIMIT_HEAVY`, audited via `audit_log`, and surfaces
+  GitHub API errors as `502` with GitHub's message (token never echoed).
+
+**Frontend** (`frontend/src/App.jsx`, `styles.css`): `shareGist()` POSTs to the
+endpoint, copies the returned URL via `navigator.clipboard` (with graceful
+fallback to just displaying it), and shows a transient `.gist-status` chip with
+the clickable URL. Button is disabled while in flight.
+
+**Tests** (`backend/test_main.py`): 6 new tests stub `httpx.post` to assert the
+summary omits message bodies, the full mode uploads the raw state (minus
+`_loaded_path`), the token is sent as a `Bearer` header (never returned), an
+unconfigured token yields `501`, a bad `mode` yields `400`, and GitHub errors
+surface as `502`.
+
+**Not run here:** `pytest` and `npm`/`vite`/`esbuild` are blocked by this
+environment's sandbox, so the new tests and a production build weren't executed.
+The backend change is additive and the new tests follow the existing
+`monkeypatch`-based patterns; the frontend change is plain JSX/CSS matching the
+established export-button conventions.
+
+**Remaining / future work:** mode/public are exposed via the API but the button
+hard-codes `summary`; a small dropdown (summary vs full, secret vs public) could
+surface them in the UI. Optionally support GitHub Enterprise base URLs via env.

@@ -56,6 +56,29 @@ Open http://localhost:5173, paste the absolute path to a `state.json`, click **L
   refresh: keep the system prompt + last N messages, collapse the older middle into one
   summary block (sized `summary_ratio` of what it replaces). Returns before/after window
   stats, tokens freed, and the post-compaction message list.
+- `POST /api/export_gist {"mode": "summary"|"full", "public": false}` → create a
+  GitHub Gist from the loaded state and return its `url` (see **Share via Gist**)
+
+## Share via Gist
+
+The **🔗 Share via Gist** button (next to the export buttons) uploads the loaded
+context window to a GitHub Gist and copies the resulting URL to your clipboard — no
+manual file upload. By default it shares a *sanitised summary* (window stats and a
+per-message token table, **with message bodies omitted**) so conversation content
+never leaks; `POST /api/export_gist {"mode": "full"}` uploads the raw `state.json`
+instead.
+
+The GitHub token is read **server-side only** from the `GIST_TOKEN` (or
+`GITHUB_TOKEN`) environment variable — it never reaches the browser. Create a token
+with the `gist` scope and start the backend with it set:
+
+```bash
+GIST_TOKEN=ghp_xxx .venv/bin/uvicorn main:app --port 8000
+```
+
+Gists are created secret (unlisted) by default; pass `{"public": true}` for a public
+one. Without a token configured the endpoint returns `501` and the button reports
+that it's not set up.
 
 ## Compaction preview
 
