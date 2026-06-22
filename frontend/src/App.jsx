@@ -24,6 +24,7 @@ import ExportImage from './components/ExportImage'
 import BookmarkPanel from './components/BookmarkPanel'
 import AnnotationPanel from './components/AnnotationPanel'
 import AccessibilityAuditPanel from './components/AccessibilityAuditPanel'
+import SettingsPanel from './components/SettingsPanel'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
@@ -1397,6 +1398,7 @@ export default function App() {
       )}
 
       <AccessibilityAuditPanel />
+      <SettingsPanel />
     </div>
   )
 }

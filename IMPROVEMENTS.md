@@ -2724,3 +2724,45 @@ patterns; the frontend change is plain JSX/CSS matching the established
 on a per-system-message basis when a run has several. A "copy added instructions"
 affordance and collapsing long unchanged runs (context folding) would help on
 very large prompts.
+
+## [Robustness] Offline tokenizer fallback selector
+
+When `tiktoken` can't be loaded (offline, or the wheel isn't installed), token
+counts degrade to a whitespace word split. Previously this was a raw word count
+(an implicit 1.0× multiplier), which badly under-counts CJK / non-English and
+code-heavy transcripts. This change makes the **words→tokens multiplier**
+user-configurable (default **1.3**) so the estimate stays calibrated for the
+content at hand.
+
+**Backend (`backend/main.py`)**
+- New module setting `_fallback_multiplier` (default `DEFAULT_FALLBACK_MULTIPLIER = 1.3`),
+  clamped to `[FALLBACK_MULTIPLIER_MIN=1.0, FALLBACK_MULTIPLIER_MAX=4.0]`.
+- `_whitespace_split(text, multiplier)` returns a piece list whose **length** is
+  `~round(len(words) * multiplier)`, so every existing counting path
+  (`len(tok.encode(text))`) stays calibrated with no special-casing. Pieces are
+  real substrings (longer words are chunked via `_chunk_word`) so the per-token
+  chip drill-down still shows readable text.
+- The whitespace fallback `Tokenizer.encode` reads the multiplier at call time;
+  its `name` embeds the active value (e.g. `whitespace ×1.3 (tiktoken unavailable)`).
+- New endpoints `GET/PUT /api/settings/fallback_multiplier` (report/update +
+  bounds + `tiktoken_available`). The PUT clamps, rejects NaN/inf, and clears
+  `_TOKEN_COUNT_CACHE` / `_MSG_CACHE` / `resolve_tokenizer` so a state reload
+  re-estimates with the new multiplier.
+
+**Frontend**
+- New collapsible `SettingsPanel` (mounted next to the a11y panel) with a slider +
+  number input (1.0–4.0), quick presets (English 1.3 / Code-heavy 1.8 / CJK 2.5),
+  Save / Reset-to-default, an unsaved-changes indicator, and a banner stating
+  whether tiktoken is actually unavailable (i.e. whether the setting is in effect).
+- Styling in `styles.css`, with light-theme overrides.
+
+**Behavior change / note:** the default whitespace estimate is now 1.3× the word
+count rather than 1.0×. The existing
+`test_whitespace_fallback_when_tiktoken_unavailable` was updated accordingly
+(4 words → 5 tokens), and new tests cover the helper, the endpoints, clamping,
+and that a reload re-estimates after a multiplier change.
+
+**Not run here:** the pytest suite (`backend/test_main.py`) and the Vite build
+could not be executed in this environment (python/pytest are sandbox-blocked;
+`vite build` required an approval that wasn't available). Tests were written to
+the existing conventions but not executed.

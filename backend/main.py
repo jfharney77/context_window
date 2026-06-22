@@ -64,6 +64,51 @@ except Exception:  # tiktoken missing or no network for BPE download
     _enc = None
 
 
+# When no real tokenizer is available (tiktoken absent, offline) the last-resort
+# estimate is a whitespace word split scaled by this multiplier. 1.3 words->tokens
+# is a decent average for English prose, but CJK / code-heavy / non-English
+# transcripts tokenize very differently (often >1.3), so it's user-tunable via
+# /api/settings/fallback_multiplier and the settings panel. Clamped to a sane band.
+DEFAULT_FALLBACK_MULTIPLIER = 1.3
+FALLBACK_MULTIPLIER_MIN = 1.0
+FALLBACK_MULTIPLIER_MAX = 4.0
+_fallback_multiplier = DEFAULT_FALLBACK_MULTIPLIER
+
+
+def _chunk_word(word: str, n: int) -> list[str]:
+    """Split ``word`` into ``n`` (>=1) near-equal contiguous substrings.
+
+    Used so the whitespace fallback can emit ~``multiplier`` pieces per word and
+    keep the per-token chip view showing real substrings (not opaque padding)
+    while ``len(encode(text))`` still lands on the calibrated token estimate.
+    """
+    if n <= 1 or len(word) <= 1:
+        return [word]
+    n = min(n, len(word))
+    size = len(word) / n
+    chunks = [word[round(k * size):round((k + 1) * size)] for k in range(n)]
+    return [c for c in chunks if c]
+
+
+def _whitespace_split(text: str, multiplier: float) -> list[str]:
+    """Whitespace tokenizer stand-in scaled by ``multiplier`` words->tokens.
+
+    Returns a list whose length is ~``round(len(words) * multiplier)`` so every
+    counting path (which uses ``len(tok.encode(text))``) stays calibrated without
+    special-casing the fallback. A multiplier <= 1.0 just yields the raw words.
+    """
+    words = text.split()
+    if not words or multiplier <= 1.0:
+        return words
+    pieces: list[str] = []
+    target = 0.0
+    for w in words:
+        target += multiplier
+        want = max(1, round(target) - len(pieces))
+        pieces.extend(_chunk_word(w, want))
+    return pieces
+
+
 @dataclass
 class Tokenizer:
     """A resolved tokenizer for one model.
@@ -174,9 +219,12 @@ def default_context_window(model: str) -> int:
 def _fallback_tokenizer(model: str) -> "Tokenizer":
     """cl100k stand-in for models without a public local tokenizer."""
     if _enc is None:
+        # Read the multiplier at call time (module global, not captured) so a
+        # settings change takes effect without rebuilding the tokenizer; the
+        # name snapshots the value at build time for display.
         return Tokenizer(
-            name="whitespace (tiktoken unavailable)",
-            encode=lambda t: t.split(),
+            name=f"whitespace ×{_fallback_multiplier:g} (tiktoken unavailable)",
+            encode=lambda t: _whitespace_split(t, _fallback_multiplier),
             piece=lambda w: w,
             approximate=True,
         )
@@ -979,6 +1027,58 @@ def health(session: "Session" = Depends(get_session)):
         "message_count": len(session.messages),
         "tokenizer": session.tok.name,
         "active_sessions": len(_SESSIONS),
+    }
+
+
+# --- Settings: offline fallback tokenizer multiplier --------------------------
+class FallbackMultiplierRequest(BaseModel):
+    multiplier: float
+
+
+@app.get("/api/settings/fallback_multiplier")
+def get_fallback_multiplier(_auth: None = Depends(_verify_api_key)):
+    """Report the whitespace-fallback words->tokens multiplier and its bounds.
+
+    ``tiktoken_available`` lets the UI explain whether the setting is actually in
+    effect (it only governs estimates when no real tokenizer can be loaded).
+    """
+    return {
+        "multiplier": _fallback_multiplier,
+        "default": DEFAULT_FALLBACK_MULTIPLIER,
+        "min": FALLBACK_MULTIPLIER_MIN,
+        "max": FALLBACK_MULTIPLIER_MAX,
+        "tiktoken_available": _enc is not None,
+    }
+
+
+@app.put("/api/settings/fallback_multiplier")
+def set_fallback_multiplier(
+    req: FallbackMultiplierRequest, _auth: None = Depends(_verify_api_key)
+):
+    """Update the whitespace-fallback multiplier (clamped to the allowed band).
+
+    Clears the token/message caches and the resolved-tokenizer cache so already
+    counted messages are re-estimated with the new multiplier on the next build;
+    clients should reload the current state to see updated numbers.
+    """
+    global _fallback_multiplier
+    m = req.multiplier
+    if m != m or m in (float("inf"), float("-inf")):  # NaN / inf guard
+        raise HTTPException(400, "multiplier must be a finite number")
+    m = max(FALLBACK_MULTIPLIER_MIN, min(FALLBACK_MULTIPLIER_MAX, float(m)))
+    _fallback_multiplier = m
+    # Estimates are cached by tokenizer name + content; the name embeds the old
+    # multiplier, so drop the caches and rebuild tokenizers to avoid stale counts.
+    _TOKEN_COUNT_CACHE.clear()
+    _MSG_CACHE.clear()
+    resolve_tokenizer.cache_clear()
+    audit_log.info("fallback multiplier set to %g", m)
+    return {
+        "multiplier": _fallback_multiplier,
+        "default": DEFAULT_FALLBACK_MULTIPLIER,
+        "min": FALLBACK_MULTIPLIER_MIN,
+        "max": FALLBACK_MULTIPLIER_MAX,
+        "tiktoken_available": _enc is not None,
     }
 
 

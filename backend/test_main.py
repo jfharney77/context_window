@@ -77,7 +77,10 @@ def test_whitespace_fallback_when_tiktoken_unavailable(client, tmp_path, monkeyp
     # Simulate tiktoken being missing: _enc is None and the cache is cleared so
     # resolve_tokenizer rebuilds against the patched module state.
     monkeypatch.setattr(main, "_enc", None)
+    monkeypatch.setattr(main, "_fallback_multiplier", main.DEFAULT_FALLBACK_MULTIPLIER)
     main.resolve_tokenizer.cache_clear()
+    main._TOKEN_COUNT_CACHE.clear()
+    main._MSG_CACHE.clear()
 
     r = load(client, tmp_path, {
         "model": "claude-sonnet-4-6",  # no public local tokenizer -> fallback
@@ -87,8 +90,64 @@ def test_whitespace_fallback_when_tiktoken_unavailable(client, tmp_path, monkeyp
     body = r.json()
     assert "whitespace" in body["tokenizer"]
     assert body["tokenizer_approximate"] is True
-    # Whitespace tokenizer counts str.split() words: four here.
-    assert body["used_tokens"] == 4
+    # Whitespace fallback scales the 4-word split by the default 1.3 multiplier:
+    # round(4 * 1.3) == 5.
+    assert body["used_tokens"] == 5
+
+    main.resolve_tokenizer.cache_clear()
+
+
+def test_whitespace_split_helper_scales_by_multiplier():
+    # The estimate is calibrated purely by len(_whitespace_split(...)).
+    assert len(main._whitespace_split("one two three four", 1.0)) == 4
+    assert len(main._whitespace_split("one two three four", 1.3)) == 5
+    assert len(main._whitespace_split("one two three four", 2.0)) == 8
+    # Empty / whitespace-only text yields no tokens at any multiplier.
+    assert main._whitespace_split("   ", 2.5) == []
+    # Pieces are real substrings that reassemble (no spaces) to the words.
+    pieces = main._whitespace_split("hello world", 1.5)
+    assert "".join(pieces) == "helloworld"
+
+
+def test_fallback_multiplier_get_and_put(client, monkeypatch):
+    monkeypatch.setattr(main, "_fallback_multiplier", main.DEFAULT_FALLBACK_MULTIPLIER)
+
+    g = client.get("/api/settings/fallback_multiplier")
+    assert g.status_code == 200
+    assert g.json()["multiplier"] == main.DEFAULT_FALLBACK_MULTIPLIER
+
+    p = client.put("/api/settings/fallback_multiplier", json={"multiplier": 2.4})
+    assert p.status_code == 200
+    assert p.json()["multiplier"] == 2.4
+    assert main._fallback_multiplier == 2.4
+    # New value survives a fresh GET.
+    assert client.get("/api/settings/fallback_multiplier").json()["multiplier"] == 2.4
+
+
+def test_fallback_multiplier_clamped_to_band(client, monkeypatch):
+    monkeypatch.setattr(main, "_fallback_multiplier", main.DEFAULT_FALLBACK_MULTIPLIER)
+    hi = client.put("/api/settings/fallback_multiplier", json={"multiplier": 99})
+    assert hi.json()["multiplier"] == main.FALLBACK_MULTIPLIER_MAX
+    lo = client.put("/api/settings/fallback_multiplier", json={"multiplier": -5})
+    assert lo.json()["multiplier"] == main.FALLBACK_MULTIPLIER_MIN
+
+
+def test_fallback_multiplier_changes_estimate_after_reload(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "_enc", None)
+    monkeypatch.setattr(main, "_fallback_multiplier", main.DEFAULT_FALLBACK_MULTIPLIER)
+    main.resolve_tokenizer.cache_clear()
+    main._TOKEN_COUNT_CACHE.clear()
+    main._MSG_CACHE.clear()
+
+    payload = {
+        "model": "claude-sonnet-4-6",
+        "messages": [{"role": "human", "content": "one two three four"}],
+    }
+    assert load(client, tmp_path, payload).json()["used_tokens"] == 5
+
+    client.put("/api/settings/fallback_multiplier", json={"multiplier": 2.0})
+    # Caches were dropped by the PUT; a reload re-estimates at the new multiplier.
+    assert load(client, tmp_path, payload).json()["used_tokens"] == 8
 
     main.resolve_tokenizer.cache_clear()
 
