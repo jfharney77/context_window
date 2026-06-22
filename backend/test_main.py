@@ -928,6 +928,154 @@ def test_export_gist_surfaces_github_error(client, tmp_path, monkeypatch):
     assert "Validation Failed" in r.json()["detail"]
 
 
+# --- notion export ---------------------------------------------------------
+
+class _FakeNotionResp:
+    """Stand-in for httpx.Response covering the Notion endpoints (which the
+    upload helper calls ``.raise_for_status()`` on)."""
+    def __init__(self, status_code, json_body):
+        self.status_code = status_code
+        self._json = json_body
+        self.headers = {"content-type": "application/json"}
+        self.reason_phrase = "OK" if status_code < 400 else "Error"
+
+    def json(self):
+        return self._json
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import httpx
+            raise httpx.HTTPStatusError("err", request=None, response=None)
+
+
+def test_export_notion_requires_loaded_state(client, monkeypatch):
+    monkeypatch.setattr(main, "NOTION_TOKEN", "tok")
+    monkeypatch.setattr(main, "NOTION_PARENT_PAGE_ID", "parent")
+    main._SESSIONS[main.DEFAULT_SESSION_ID] = main.Session(id=main.DEFAULT_SESSION_ID)
+    r = client.post("/api/export_notion", json={})
+    assert r.status_code == 400
+
+
+def test_export_notion_unconfigured_returns_501(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "NOTION_TOKEN", "")
+    load(client, tmp_path, {"model": "gpt-4o", "messages": [{"role": "ai", "content": "hi"}]})
+    r = client.post("/api/export_notion", json={})
+    assert r.status_code == 501
+    assert "NOTION_TOKEN" in r.json()["detail"]
+
+
+def test_export_notion_requires_parent_page(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "NOTION_TOKEN", "tok")
+    monkeypatch.setattr(main, "NOTION_PARENT_PAGE_ID", "")
+    load(client, tmp_path, {"model": "gpt-4o", "messages": [{"role": "ai", "content": "hi"}]})
+    r = client.post("/api/export_notion", json={})
+    assert r.status_code == 400
+    assert "parent" in r.json()["detail"].lower()
+
+
+def test_export_notion_creates_page_with_summary_table(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "NOTION_TOKEN", "tok")
+    monkeypatch.setattr(main, "NOTION_PARENT_PAGE_ID", "parent-123")
+    captured = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None, files=None):
+        captured["url"] = url
+        captured["payload"] = json
+        captured["headers"] = headers
+        return _FakeNotionResp(200, {"url": "https://notion.so/page-abc", "id": "abc"})
+
+    import httpx
+    monkeypatch.setattr(httpx, "post", fake_post)
+    load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [{"role": "human", "content": "hello there"}],
+    })
+    r = client.post("/api/export_notion", json={})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["url"] == "https://notion.so/page-abc"
+    assert body["image_attached"] is False
+    assert captured["url"] == "https://api.notion.com/v1/pages"
+    # Token sent as Bearer header server-side, never echoed back.
+    assert captured["headers"]["Authorization"] == "Bearer tok"
+    assert captured["payload"]["parent"]["page_id"] == "parent-123"
+    blocks = captured["payload"]["children"]
+    table = [b for b in blocks if b["type"] == "table"]
+    assert len(table) == 1
+    rows = table[0]["table"]["children"]
+    # Header row + one message row; header cells are Role/Tokens/Preview.
+    header_cells = [c[0]["text"]["content"] for c in rows[0]["table_row"]["cells"]]
+    assert header_cells == ["Role", "Tokens", "Preview"]
+    assert rows[1]["table_row"]["cells"][0][0]["text"]["content"] == "human"
+
+
+def test_export_notion_request_parent_overrides_default(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "NOTION_TOKEN", "tok")
+    monkeypatch.setattr(main, "NOTION_PARENT_PAGE_ID", "default-parent")
+    captured = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None, files=None):
+        captured["payload"] = json
+        return _FakeNotionResp(200, {"url": "https://notion.so/x", "id": "x"})
+
+    import httpx
+    monkeypatch.setattr(httpx, "post", fake_post)
+    load(client, tmp_path, {"model": "gpt-4o", "messages": [{"role": "ai", "content": "hi"}]})
+    r = client.post("/api/export_notion", json={"parent_page_id": "override-parent"})
+    assert r.status_code == 200
+    assert captured["payload"]["parent"]["page_id"] == "override-parent"
+
+
+def test_export_notion_uploads_and_embeds_image(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "NOTION_TOKEN", "tok")
+    monkeypatch.setattr(main, "NOTION_PARENT_PAGE_ID", "parent")
+    calls = []
+
+    def fake_post(url, json=None, headers=None, timeout=None, files=None):
+        calls.append(url)
+        if url == "https://api.notion.com/v1/file_uploads":
+            return _FakeNotionResp(200, {
+                "id": "fu-1",
+                "upload_url": "https://api.notion.com/v1/file_uploads/fu-1/send",
+            })
+        if url.endswith("/send"):
+            assert files is not None  # multipart upload of the PNG bytes
+            return _FakeNotionResp(200, {"id": "fu-1", "status": "uploaded"})
+        # page create
+        fake_post.payload = json
+        return _FakeNotionResp(200, {"url": "https://notion.so/p", "id": "p"})
+
+    import httpx
+    monkeypatch.setattr(httpx, "post", fake_post)
+    load(client, tmp_path, {"model": "gpt-4o", "messages": [{"role": "ai", "content": "hi"}]})
+    # A 1x1 PNG as a data URL — the helper tolerates the prefix.
+    png = ("data:image/png;base64,"
+           "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+    r = client.post("/api/export_notion", json={"image_png_base64": png})
+    assert r.status_code == 200
+    assert r.json()["image_attached"] is True
+    assert "https://api.notion.com/v1/file_uploads" in calls
+    blocks = fake_post.payload["children"]
+    img = [b for b in blocks if b["type"] == "image"]
+    assert len(img) == 1
+    assert img[0]["image"]["file_upload"]["id"] == "fu-1"
+
+
+def test_export_notion_surfaces_api_error(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "NOTION_TOKEN", "tok")
+    monkeypatch.setattr(main, "NOTION_PARENT_PAGE_ID", "parent")
+
+    def fake_post(url, json=None, headers=None, timeout=None, files=None):
+        return _FakeNotionResp(400, {"message": "body failed validation"})
+
+    import httpx
+    monkeypatch.setattr(httpx, "post", fake_post)
+    load(client, tmp_path, {"model": "gpt-4o", "messages": [{"role": "ai", "content": "hi"}]})
+    r = client.post("/api/export_notion", json={})
+    assert r.status_code == 502
+    assert "body failed validation" in r.json()["detail"]
+
+
 # --- message retry planner -------------------------------------------------
 
 def test_retry_planner_no_state_returns_400(client):

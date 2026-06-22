@@ -124,6 +124,44 @@ export function buildSvg(state, roleTheme, { dark = false } = {}) {
 </svg>`
 }
 
+// Rasterize the context-bar SVG to a PNG data URL. Used both by the PNG
+// download button and by the "Export to Notion" flow (which ships the PNG to the
+// backend to embed in the page). Resolves to a `data:image/png;base64,…` string.
+export function buildPngDataUrl(state, roleTheme, { dark = false, scale = 2 } = {}) {
+  return new Promise((resolve, reject) => {
+    try {
+      const svg = buildSvg(state, roleTheme, { dark })
+      const svgBlob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
+      const url = URL.createObjectURL(svgBlob)
+      const img = new Image()
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas')
+          canvas.width = img.width * scale
+          canvas.height = img.height * scale
+          const ctx = canvas.getContext('2d')
+          ctx.fillStyle = dark ? THEMES.dark.bg : THEMES.light.bg
+          ctx.fillRect(0, 0, canvas.width, canvas.height)
+          ctx.setTransform(scale, 0, 0, scale, 0, 0)
+          ctx.drawImage(img, 0, 0)
+          resolve(canvas.toDataURL('image/png'))
+        } catch (e) {
+          reject(e)
+        } finally {
+          URL.revokeObjectURL(url)
+        }
+      }
+      img.onerror = () => {
+        URL.revokeObjectURL(url)
+        reject(new Error('Could not rasterize the SVG'))
+      }
+      img.src = url
+    } catch (e) {
+      reject(e)
+    }
+  })
+}
+
 function triggerDownload(blob, filename) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')

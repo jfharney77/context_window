@@ -20,7 +20,7 @@ import ToolCallGraph from './components/ToolCallGraph'
 import RetryPlanner from './components/RetryPlanner'
 import RangeCompare from './components/RangeCompare'
 import TokenDensityHeatmap from './components/TokenDensityHeatmap'
-import ExportImage from './components/ExportImage'
+import ExportImage, { buildPngDataUrl } from './components/ExportImage'
 import BookmarkPanel from './components/BookmarkPanel'
 import AnnotationPanel from './components/AnnotationPanel'
 import AccessibilityAuditPanel from './components/AccessibilityAuditPanel'
@@ -188,6 +188,9 @@ export default function App() {
   // "Share via Gist" status: null | {msg, url, ok} for a transient confirmation.
   const [gistStatus, setGistStatus] = useState(null)
   const [gistBusy, setGistBusy] = useState(false)
+  // "Export to Notion" status: null | {ok, msg, url?} for a transient confirmation.
+  const [notionStatus, setNotionStatus] = useState(null)
+  const [notionBusy, setNotionBusy] = useState(false)
   // Bookmarks — pinned message indices for quick jump navigation.
   const [bookmarks, setBookmarks] = useState(loadBookmarks)
   // Annotation layer
@@ -598,6 +601,45 @@ export default function App() {
       setGistStatus({ ok: false, msg: e.message })
     } finally {
       setGistBusy(false)
+    }
+  }
+
+  // One-click "Export to Notion": rasterise the context bar to a PNG in the
+  // browser, then POST it (plus the loaded state) to the backend, which creates
+  // a Notion page with a summary table and the embedded screenshot. The Notion
+  // token + parent page live server-side. Returns the new page URL.
+  async function exportNotion() {
+    setNotionBusy(true)
+    setNotionStatus(null)
+    try {
+      let image_png_base64 = null
+      try {
+        image_png_base64 = await buildPngDataUrl(state, roleTheme, { dark: true, scale: 2 })
+      } catch { /* screenshot is best-effort; the page still gets the table */ }
+      const res = await fetch('/api/export_notion', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image_png_base64 }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || res.statusText)
+      let copied = false
+      try {
+        if (data.url && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(data.url)
+          copied = true
+        }
+      } catch { /* clipboard blocked — still show the URL below */ }
+      setNotionStatus({
+        ok: true,
+        url: data.url,
+        msg: (copied ? 'Notion page created — URL copied' : 'Notion page created')
+          + (data.image_note ? ` (${data.image_note})` : ''),
+      })
+    } catch (e) {
+      setNotionStatus({ ok: false, msg: e.message })
+    } finally {
+      setNotionBusy(false)
     }
   }
 
@@ -1106,6 +1148,31 @@ export default function App() {
                         {' '}
                         <a href={gistStatus.url} target="_blank" rel="noopener noreferrer">
                           {gistStatus.url}
+                        </a>
+                      </>
+                    )}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="ghost export-btn"
+                  onClick={exportNotion}
+                  disabled={notionBusy}
+                  title="Create a Notion page with a summary table (role · tokens · preview) and the context-bar screenshot"
+                >
+                  {notionBusy ? '… Exporting' : '📝 Export to Notion'}
+                </button>
+                {notionStatus && (
+                  <span
+                    className={`gist-status ${notionStatus.ok ? 'ok' : 'err'}`}
+                    role="status"
+                  >
+                    {notionStatus.msg}
+                    {notionStatus.url && (
+                      <>
+                        {' '}
+                        <a href={notionStatus.url} target="_blank" rel="noopener noreferrer">
+                          Open page
                         </a>
                       </>
                     )}

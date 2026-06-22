@@ -39,6 +39,13 @@ CORS_ORIGINS: list[str] = [
 # export. Read from the environment so the secret never reaches the browser.
 # GIST_TOKEN takes precedence; GITHUB_TOKEN is accepted as a common fallback.
 GIST_TOKEN: str = os.environ.get("GIST_TOKEN", "") or os.environ.get("GITHUB_TOKEN", "")
+# Notion integration token (server-side only) for the "Export to Notion" feature.
+# NOTION_TOKEN takes precedence; NOTION_API_KEY is accepted as a common fallback.
+# NOTION_PARENT_PAGE_ID is the default parent page a new export page is created
+# under (the integration must be shared with that page). A request may override it.
+NOTION_TOKEN: str = os.environ.get("NOTION_TOKEN", "") or os.environ.get("NOTION_API_KEY", "")
+NOTION_PARENT_PAGE_ID: str = os.environ.get("NOTION_PARENT_PAGE_ID", "")
+NOTION_VERSION: str = os.environ.get("NOTION_VERSION", "2022-06-28")
 RATE_LIMIT_DEFAULT: str = os.environ.get("RATE_LIMIT_DEFAULT", "60/minute")
 RATE_LIMIT_HEAVY: str = os.environ.get("RATE_LIMIT_HEAVY", "10/minute")
 MAX_CONTENT_SIZE: int = int(os.environ.get("MAX_CONTENT_SIZE", str(50 * 1024 * 1024)))
@@ -2931,6 +2938,206 @@ def export_gist(request: Request, req: ExportGistRequest,
         "mode": mode,
         "public": bool(req.public),
         "filename": filename,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Notion page export — document an agent run in a shared workspace
+# ---------------------------------------------------------------------------
+
+def _nt(content: str) -> list[dict]:
+    """Wrap plain text as a Notion rich_text array (capped at Notion's 2000-char
+    per-rich-text limit)."""
+    return [{"type": "text", "text": {"content": (content or "")[:2000]}}]
+
+
+def _notion_summary_blocks(full_messages: list[dict], summary: dict,
+                           max_rows: int = 90) -> list[dict]:
+    """Build the Notion block list for an export page: a stats section and a
+    per-message summary table (Role · Tokens · Preview).
+
+    Notion caps a page-create ``children`` array at 100 blocks and a table at 100
+    rows including the header, so ``max_rows`` is clamped accordingly.
+    """
+    used = summary["used_tokens"]
+    window = summary["context_window_tokens"]
+    approx = " (approximate)" if summary["tokenizer_approximate"] else ""
+
+    def bullet(text: str) -> dict:
+        return {"type": "bulleted_list_item",
+                "bulleted_list_item": {"rich_text": _nt(text)}}
+
+    blocks: list[dict] = [
+        {"type": "heading_2", "heading_2": {"rich_text": _nt("Context window summary")}},
+        bullet(f"Model: {summary['model']}"),
+        bullet(f"Tokenizer: {summary['tokenizer']}{approx}"),
+        bullet(f"Context window: {window:,} tokens"),
+        bullet(f"Used: {used:,} tokens ({summary['pct_used']}%)"),
+        bullet(f"Free: {summary['free_tokens']:,} tokens"),
+        bullet(f"Messages: {len(full_messages)}"),
+    ]
+    if summary.get("tools"):
+        blocks.append(bullet(f"Tools: {', '.join(summary['tools'])}"))
+    if summary.get("timestamp"):
+        blocks.append(bullet(f"Source timestamp: {summary['timestamp']}"))
+    blocks.append(bullet(
+        f"Exported: {datetime.now(timezone.utc).isoformat(timespec='seconds')}"))
+
+    # Per-message summary table. Notion's table is capped at 100 rows total.
+    cap = max(1, min(max_rows, 99))
+    header = {"type": "table_row", "table_row": {"cells": [
+        _nt("Role"), _nt("Tokens"), _nt("Preview")]}}
+    rows = [header]
+    for m in full_messages[:cap]:
+        preview = " ".join((m.get("preview") or "").split()) or "—"
+        role = m.get("role") or _MD_CATEGORY_LABELS.get(m.get("category"), m.get("category") or "")
+        rows.append({"type": "table_row", "table_row": {"cells": [
+            _nt(role), _nt(f"{m['tokens']:,}"), _nt(preview[:200])]}})
+
+    blocks.append({"type": "heading_2",
+                   "heading_2": {"rich_text": _nt("Messages")}})
+    blocks.append({"type": "table", "table": {
+        "table_width": 3, "has_column_header": True,
+        "has_row_header": False, "children": rows}})
+    if len(full_messages) > cap:
+        blocks.append({"type": "paragraph", "paragraph": {"rich_text": _nt(
+            f"… {len(full_messages) - cap} more messages omitted "
+            f"(Notion tables are capped at {cap} rows).")}})
+    return blocks
+
+
+def _notion_upload_png(token: str, png_bytes: bytes, filename: str) -> str:
+    """Upload a PNG to Notion via the File Upload API and return its
+    ``file_upload`` id, ready to attach as an image block. Raises on failure."""
+    import httpx
+    headers = {"Authorization": f"Bearer {token}", "Notion-Version": NOTION_VERSION}
+    create = httpx.post(
+        "https://api.notion.com/v1/file_uploads",
+        json={"filename": filename, "content_type": "image/png"},
+        headers={**headers, "Content-Type": "application/json"},
+        timeout=30.0,
+    )
+    create.raise_for_status()
+    fu = create.json()
+    send = httpx.post(
+        fu["upload_url"],
+        files={"file": (filename, png_bytes, "image/png")},
+        headers=headers,
+        timeout=60.0,
+    )
+    send.raise_for_status()
+    return fu["id"]
+
+
+class ExportNotionRequest(BaseModel):
+    """Options for the Notion page export of the currently-loaded state.
+
+    ``parent_page_id`` overrides the server's default parent page (the
+    integration must be shared with it). ``title`` overrides the page title.
+    ``image_png_base64`` is the rasterised context-bar screenshot (optionally a
+    ``data:image/png;base64,`` data URL) the frontend produces; when present it
+    is uploaded and embedded as an image block. ``max_rows`` caps the summary
+    table.
+    """
+    parent_page_id: str | None = None
+    title: str | None = None
+    image_png_base64: str | None = None
+    max_rows: int = 90
+
+
+@app.post("/api/export_notion")
+@limiter.limit(RATE_LIMIT_HEAVY)
+def export_notion(request: Request, req: ExportNotionRequest,
+                  session: "Session" = Depends(get_session),
+                  _auth: None = Depends(_verify_api_key)):
+    """Create a Notion page documenting the loaded context window and return its
+    URL. Builds a stats section plus a Role/Tokens/Preview summary table, and —
+    when a screenshot is supplied — embeds the context-bar image.
+
+    The Notion token is read from the server environment (``NOTION_TOKEN`` or
+    ``NOTION_API_KEY``) and never crosses the wire to the browser.
+    """
+    if not session.messages:
+        raise HTTPException(400, "No state loaded")
+    if not NOTION_TOKEN:
+        raise HTTPException(
+            501,
+            "Notion export is not configured: set the NOTION_TOKEN (or "
+            "NOTION_API_KEY) environment variable to a Notion integration token.",
+        )
+    parent_id = (req.parent_page_id or NOTION_PARENT_PAGE_ID or "").strip()
+    if not parent_id:
+        raise HTTPException(
+            400,
+            "No Notion parent page: pass parent_page_id or set the "
+            "NOTION_PARENT_PAGE_ID environment variable to a page the "
+            "integration can access.",
+        )
+
+    summary, full_messages, _ = _build_summary(session.state)
+    model = summary.get("model", "model")
+    title = req.title or (
+        f"Context window — {model} · {summary['used_tokens']:,}/"
+        f"{summary['context_window_tokens']:,} tokens ({summary['pct_used']}%)"
+    )
+    blocks = _notion_summary_blocks(full_messages, summary, max_rows=req.max_rows)
+
+    # Optional context-bar screenshot, uploaded via Notion's File Upload API.
+    # A failure here is non-fatal: we degrade to a note block so the page is
+    # still created with the summary table.
+    image_note: str | None = None
+    if req.image_png_base64:
+        import base64
+        try:
+            raw = req.image_png_base64.split(",", 1)[-1]  # tolerate a data: URL
+            png_bytes = base64.b64decode(raw, validate=False)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+            fu_id = _notion_upload_png(
+                NOTION_TOKEN, png_bytes, f"context-{_slug(model)}-{stamp}.png")
+            blocks.append({"type": "heading_2",
+                           "heading_2": {"rich_text": _nt("Context bar")}})
+            blocks.append({"type": "image", "image": {
+                "type": "file_upload", "file_upload": {"id": fu_id}}})
+        except Exception as e:  # noqa: BLE001 — surface but don't fail the export
+            image_note = f"Context-bar screenshot could not be attached: {e}"
+            blocks.append({"type": "paragraph",
+                           "paragraph": {"rich_text": _nt(image_note)}})
+
+    payload = {
+        "parent": {"page_id": parent_id},
+        "properties": {"title": {"title": _nt(title)}},
+        "children": blocks[:100],
+    }
+
+    import httpx
+    headers = {
+        "Authorization": f"Bearer {NOTION_TOKEN}",
+        "Notion-Version": NOTION_VERSION,
+        "Content-Type": "application/json",
+    }
+    try:
+        resp = httpx.post("https://api.notion.com/v1/pages",
+                          json=payload, headers=headers, timeout=30.0)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"Could not reach the Notion API: {e}")
+    if resp.status_code == 401:
+        raise HTTPException(502, "Notion rejected the token (401) — check NOTION_TOKEN.")
+    if resp.status_code not in (200, 201):
+        detail = (resp.json().get("message")
+                  if resp.headers.get("content-type", "").startswith("application/json")
+                  else resp.text) or resp.reason_phrase
+        raise HTTPException(502, f"Notion API error ({resp.status_code}): {str(detail)[:200]}")
+
+    body = resp.json()
+    url = body.get("url")
+    audit_log.info("export_notion session=%s page=%s image=%s",
+                   session.id, body.get("id"), bool(req.image_png_base64))
+    return {
+        "url": url,
+        "id": body.get("id"),
+        "title": title,
+        "image_attached": req.image_png_base64 is not None and image_note is None,
+        "image_note": image_note,
     }
 
 

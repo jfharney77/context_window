@@ -2766,3 +2766,95 @@ and that a reload re-estimates after a multiplier change.
 could not be executed in this environment (python/pytest are sandbox-blocked;
 `vite build` required an approval that wasn't available). Tests were written to
 the existing conventions but not executed.
+
+---
+
+# [Integration] Notion page export
+
+One-click **📝 Export to Notion** button (Analyzer meta strip) that creates a new
+Notion page documenting the loaded agent run — a stats section, a per-message
+summary table (role · tokens · preview), and the embedded context-bar
+screenshot — so a run can be dropped into a shared workspace without copy/paste.
+
+## What it does
+
+In the **Analyzer**, once a `state.json` is loaded, the meta strip gains an
+**📝 Export to Notion** button next to **🔗 Share via Gist**. Clicking it:
+
+1. Rasterises the current context bar to a PNG in the browser (reusing the same
+   `buildSvg` machinery as the SVG/PNG image export).
+2. POSTs the PNG + a request to `/api/export_notion`, which builds and creates a
+   Notion page and returns its URL.
+3. Copies the page URL to the clipboard and shows an **Open page** link.
+
+The created Notion page contains:
+
+- **Context window summary** — model, tokenizer (with an `approximate` note when
+  the count isn't exact), window size, used/free tokens + percent, message
+  count, tools, source timestamp, and an export timestamp, as a bulleted list.
+- **Messages** — a Notion table with **Role · Tokens · Preview** columns, one row
+  per message (whitespace-collapsed 200-char preview). Capped at 90 rows (Notion
+  limits a table to 100 rows / a page-create to 100 blocks); an overflow note is
+  appended when truncated.
+- **Context bar** — the rasterised screenshot, uploaded via Notion's File Upload
+  API and embedded as an image block.
+
+## Backend (`backend/main.py`)
+
+- Config (env, server-side only — secrets never reach the browser): `NOTION_TOKEN`
+  (or `NOTION_API_KEY`), `NOTION_PARENT_PAGE_ID` (default parent page; the
+  integration must be shared with it), and `NOTION_VERSION` (default
+  `2022-06-28`).
+- `_notion_summary_blocks(full_messages, summary, max_rows)` — builds the block
+  list (stats bullets + the Role/Tokens/Preview table), reusing the existing
+  `_build_summary` output and `_MD_CATEGORY_LABELS` so stats match the Analyzer.
+- `_notion_upload_png(token, png_bytes, filename)` — two-step Notion File Upload
+  (create → multipart send), returning the `file_upload` id to attach.
+- `POST /api/export_notion` (`ExportNotionRequest`: `parent_page_id?`, `title?`,
+  `image_png_base64?`, `max_rows`) — mirrors the Gist endpoint's contract: 400
+  when no state is loaded, **501** when `NOTION_TOKEN` is unset, 400 when no
+  parent page is available, and 502 surfacing the Notion API's message on
+  failure. Returns `{url, id, title, image_attached, image_note}`.
+- **Graceful degradation:** the screenshot is best-effort — if base64 decode or
+  the upload fails, the page is still created with the summary table and a note
+  block explaining the image was skipped (`image_note`). The image is also
+  optional client-side (rasterisation failure just omits it).
+
+## Frontend (`frontend/src/App.jsx`, `frontend/src/components/ExportImage.jsx`)
+
+- `ExportImage.jsx` now also exports `buildPngDataUrl(state, roleTheme,
+  {dark, scale})`, factored out of the existing PNG download button so the same
+  SVG→canvas→PNG path feeds the Notion upload.
+- `App.jsx` gains `exportNotion()` (builds the PNG, POSTs, copies the URL) plus
+  the button and a transient status line, reusing the existing `.gist-status`
+  styling — no new CSS.
+
+## Tests (`backend/test_main.py`)
+
+Seven tests mirroring the Gist suite: requires-loaded-state 400, unconfigured
+501, missing-parent 400, page creation with the Role/Tokens/Preview table +
+Bearer-header check, request `parent_page_id` overriding the default, the
+image-upload-and-embed path (file-upload create → send → image block), and a
+surfaced Notion API error (502).
+
+## How to configure / use
+
+```bash
+# Create a Notion internal integration, share a page with it, then:
+export NOTION_TOKEN=secret_xxx
+export NOTION_PARENT_PAGE_ID=<the shared page id>
+# start the backend; in the Analyzer, load a state and click "📝 Export to Notion"
+```
+
+## What remains / known limits
+
+- Parent must be a **page** (`page_id`); database parents (which require matching
+  the DB's property schema) aren't supported yet.
+- The summary table is capped at 90 rows; very long runs are truncated with a
+  note (a follow-up could paginate via `PATCH /v1/blocks/{id}/children`).
+- The screenshot uses a fixed dark theme at 2× scale; theme/scale aren't exposed
+  as options on this button (the standalone image export still offers them).
+
+**Not run here:** python/pytest is sandbox-blocked in this environment, so the
+new backend tests were authored to the existing TestClient conventions but not
+executed. Run `cd backend && .venv/bin/python -m pytest -q` to confirm green.
