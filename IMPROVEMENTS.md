@@ -2181,3 +2181,72 @@ endpoint contract was already correct — `compaction_preview`, `export_markdown
 No endpoint logic or assertions were weakened. `python`/`pytest` execution is
 blocked in-session, so run `cd backend && .venv/bin/python -m pytest -q` to
 confirm (~74 passing).
+
+---
+
+## [Robustness] Per-session partial-retokenization snapshots
+
+### Summary
+
+The multi-file session refactor already isolated each client's loaded state in a
+`Session` (keyed by an opaque UUID from the `X-Session-Id` header or `session`
+query param). One shared remnant defeated that isolation: the partial-retoken-
+ization snapshot store `_PREV_TOKENS` was a **process global keyed only by
+tokenizer name**, not by session.
+
+### The gap
+
+`_build_summary` records `{tokenizer_name -> [(text, ids)]}` (indexed by message
+position) so a reload re-encodes only an edited message's changed span. Because
+the store was global, two sessions on the **same model** diffed one another's
+builds:
+
+- Session A loads a 100-message file; the global snapshot now holds A's text/ids.
+- Session B loads a *different* file (same model). For each position it diffs
+  B's text against A's unrelated text.
+
+`partial_retokenize` has a decode-verification guard, so **token counts stayed
+correct** — every mismatch falls back to a full re-encode. But the optimization
+was silently defeated across clients, and the reported
+`partial_retokenized_messages` / `partial_reused_tokens` stats leaked between
+sessions. The `/api/retokenize` endpoint had the same cross-session write.
+
+### What changed (`backend/main.py`)
+
+- **`Session.prev_tokens`** — a new per-session snapshot dict (`field(default_factory=dict)`).
+- **`_build_summary(raw, snapshots=None)`** — now takes the caller-owned store to
+  read the previous build from and update for the next. `None` (one-shot callers
+  like the compare/diff endpoints) uses a throwaway dict, so those always
+  full-encode and never leak.
+- **Callers threaded through**: `_ingest_state` passes `session.prev_tokens`; the
+  SSE file-watch stream and `_watch_event` pass `sess.setdefault("prev_tokens", {})`
+  (the per-session-id `_watch_sessions` dict, so a tab watching a growing file
+  keeps reusing its own snapshot); `/api/retokenize` reads/writes
+  `session.prev_tokens`.
+- **Global `_PREV_TOKENS` removed.**
+- **Cleanup**: `delete_session` and `_evict_idle_sessions` now also drop the
+  matching `_watch_sessions` entry (which now carries the snapshot), so deleting
+  or evicting a session frees its retok memory instead of leaking it.
+
+### Tests
+
+Added `test_partial_retok_snapshots_isolated_across_sessions`: session A loads +
+edits + reloads (asserts `partial_retokenized_messages == 1`), then a fresh
+session B's *first* load of unrelated same-model text must report
+`partial_retokenized_messages == 0`, `partial_reused_tokens == 0`, and an exact
+token count. The existing same-session reload test
+(`test_build_summary_counts_partial_retok_on_reload`) still covers the in-session
+partial path.
+
+`python`/`pytest` execution is blocked in-session, so the new test was **not run
+here**. It follows the suite's `TestClient`/`X-Session-Id` conventions and the
+exact cl100k tokenizer helper. Run `cd backend && .venv/bin/python -m pytest -q`
+to confirm.
+
+### What remains
+
+`_MSG_CACHE` and `_TOKEN_COUNT_CACHE` stay process-global by design — they are
+keyed by content hash + tokenizer, so sharing them across sessions is a pure win
+(identical messages tokenize once) with no isolation risk. The progressive
+streaming loader (`_build_summary_streaming`) still uses `count_tokens` rather
+than the partial-retok path, unchanged by this work.

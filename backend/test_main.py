@@ -1111,6 +1111,43 @@ def test_build_summary_counts_partial_retok_on_reload(client, tmp_path):
     assert body["messages"][0]["tokens"] == expected
 
 
+def test_partial_retok_snapshots_isolated_across_sessions(client, tmp_path):
+    """Two sessions on the same model don't share partial-retok snapshots.
+
+    Before per-session snapshots, session A's last build seeded a process-global
+    keyed only by tokenizer name; session B (same model) would then diff its first
+    load against A's unrelated text — never a clean partial re-encode, and the
+    reported stats leaked across clients. A first load in a fresh session must
+    report no partial retokenization regardless of what another session did.
+    """
+    # Session A loads, edits, reloads -> seeds its own snapshot.
+    state_a = {"model": "gpt-4",
+               "messages": [{"role": "human", "content": "alpha " * 200}]}
+    fa = tmp_path / "a.json"
+    fa.write_text(json.dumps(state_a))
+    client.post("/api/load", json={"path": str(fa)},
+                headers={"X-Session-Id": "iso-a"})
+    state_a["messages"][0]["content"] = "alpha " * 199 + "changed"
+    fa.write_text(json.dumps(state_a))
+    ra = client.post("/api/load", json={"path": str(fa)},
+                     headers={"X-Session-Id": "iso-a"})
+    assert ra.json()["partial_retokenized_messages"] == 1
+
+    # Session B's *first* load of unrelated text must not partial-retokenize
+    # against A's snapshot, and its count must still be exact.
+    state_b = {"model": "gpt-4",
+               "messages": [{"role": "human", "content": "beta " * 200}]}
+    fb = tmp_path / "b.json"
+    fb.write_text(json.dumps(state_b))
+    rb = client.post("/api/load", json={"path": str(fb)},
+                     headers={"X-Session-Id": "iso-b"})
+    body = rb.json()
+    assert body["partial_retokenized_messages"] == 0
+    assert body["partial_reused_tokens"] == 0
+    tok = _cl100k()
+    assert body["messages"][0]["tokens"] == len(tok.encode("beta " * 200))
+
+
 def test_retokenize_endpoint_updates_message_and_totals(client, tmp_path):
     base = "the quick brown fox jumps over the lazy dog. " * 20
     load(client, tmp_path, {"model": "gpt-4", "messages": [

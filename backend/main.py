@@ -311,6 +311,11 @@ class Session:
     tok: "Tokenizer" = field(default_factory=lambda: _fallback_tokenizer(""))
     created_at: float = field(default_factory=time.time)
     last_active: float = field(default_factory=time.time)
+    # Per-session partial-retokenization snapshots, keyed by tokenizer name ->
+    # list of (text, ids) indexed by message position. Owned by the session (not a
+    # process-global) so two sessions on the same model never diff one's reload
+    # against the other's last build — see `_build_summary`.
+    prev_tokens: dict = field(default_factory=dict)
 
 
 _SESSIONS: dict[str, Session] = {DEFAULT_SESSION_ID: Session(id=DEFAULT_SESSION_ID)}
@@ -325,6 +330,7 @@ def _evict_idle_sessions(now: float) -> None:
     for sid, sess in list(_SESSIONS.items()):
         if sid != DEFAULT_SESSION_ID and now - sess.last_active > _SESSION_TTL:
             del _SESSIONS[sid]
+            _watch_sessions.pop(sid, None)
     if len(_SESSIONS) > _SESSION_MAX:
         evictable = sorted(
             (s for s in _SESSIONS.values() if s.id != DEFAULT_SESSION_ID),
@@ -332,6 +338,7 @@ def _evict_idle_sessions(now: float) -> None:
         )
         for s in evictable[: len(_SESSIONS) - _SESSION_MAX]:
             _SESSIONS.pop(s.id, None)
+            _watch_sessions.pop(s.id, None)
 
 
 def _resolve_session(sid: str | None, create: bool = True) -> Session:
@@ -376,7 +383,13 @@ _MSG_CACHE_MAX = 4096
 # this to re-encode only the edited span instead of the whole message. Keyed by
 # tokenizer so a model switch never splices across incompatible vocabularies; a
 # stale/mismatched entry only costs a guarded fall-back to a full re-encode.
-_PREV_TOKENS: dict[str, "list[tuple[str, list[int]]]"] = {}
+#
+# These snapshots are NOT a process global — each `Session` owns its own
+# (`Session.prev_tokens`) and each file-watch session keeps one in its
+# `_watch_sessions[id]` dict, so two clients on the same model can't contaminate
+# each other's partial-retok diff (which would defeat the optimization and
+# mis-report the partial_retokenized_messages stats). `_build_summary` takes the
+# store to use as an argument.
 
 
 def _msg_hash(msg: dict, tok_name: str) -> str:
@@ -647,7 +660,7 @@ def authoritative_tokens(msg: dict) -> int | None:
     return None
 
 
-def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
+def _build_summary(raw, snapshots: "dict | None" = None) -> tuple[dict, list[dict], "Tokenizer"]:
     """Validate + tokenize a parsed state.json without touching global state.
 
     Returns ``(summary, full_messages, tok)`` where ``summary`` is the JSON the
@@ -655,6 +668,13 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
     drill-down, and ``tok`` is the tokenizer resolved for this state's model.
     Kept pure so the file-watch stream (`/api/watch/stream`) can recompute stats
     on every poll without clobbering the singleton state used by `/api/load`.
+
+    ``snapshots`` is the caller-owned partial-retokenization store (a session's
+    ``prev_tokens`` or a watch session's): a ``{tokenizer_name -> [(text, ids)]}``
+    dict that this call reads the previous build from and updates in place for the
+    next one. Passing ``None`` (one-shot callers like compare/diff) uses a
+    throwaway store, so the build always full-encodes and never leaks across
+    callers.
     """
     if not isinstance(raw, dict):
         raise HTTPException(400, f"state.json must be a JSON object, got {type(raw).__name__}")
@@ -673,7 +693,8 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
     estimated_count = 0
     # Partial-retokenization bookkeeping for this build, plus the snapshot we'll
     # publish for the *next* build to diff against.
-    prev_snapshot = _PREV_TOKENS.get(tok.name, [])
+    store = snapshots if snapshots is not None else {}
+    prev_snapshot = store.get(tok.name, [])
     next_snapshot: "list[tuple[str, list[int]]]" = []
     retok_partial = 0   # messages re-encoded by changed-span only
     retok_reused = 0    # tokens carried over verbatim across those edits
@@ -744,7 +765,7 @@ def _build_summary(raw) -> tuple[dict, list[dict], "Tokenizer"]:
                               "ids": ids if isinstance(ids, list) else None})
         summaries.append(entry)
 
-    _PREV_TOKENS[tok.name] = next_snapshot
+    store[tok.name] = next_snapshot
     window = raw.get("context_window_tokens", 128_000)
     summary = {
         "model": raw.get("model", "unknown"),
@@ -887,7 +908,7 @@ def _ingest_state(raw, session: "Session") -> dict:
     Thin wrapper over `_build_summary` that commits the result to ``session`` —
     the per-client state the drill-down endpoints read.
     """
-    summary, full_messages, tok = _build_summary(raw)
+    summary, full_messages, tok = _build_summary(raw, session.prev_tokens)
     session.state, session.messages, session.tok = raw, full_messages, tok
     return summary
 
@@ -954,10 +975,12 @@ def delete_session(sid: str, _auth: None = Depends(_verify_api_key)):
     """
     if sid == DEFAULT_SESSION_ID:
         _SESSIONS[DEFAULT_SESSION_ID] = Session(id=DEFAULT_SESSION_ID)
+        _watch_sessions.pop(sid, None)  # drop watch bookkeeping + retok snapshots
         return {"deleted": False, "cleared": True, "session_id": sid}
     existed = _SESSIONS.pop(sid, None) is not None
     if not existed:
         raise HTTPException(404, f"Unknown session: {sid}")
+    _watch_sessions.pop(sid, None)  # drop watch bookkeeping + retok snapshots
     audit_log.info("session delete id=%s", sid)
     return {"deleted": True, "cleared": False, "session_id": sid}
 
@@ -1604,7 +1627,8 @@ async def watch_stream(path: str, session: str = "default", interval_ms: int = 5
                         sess["last_mtime"] = mtime
                         try:
                             raw = json.loads(target.read_text())
-                            summary, _full, _tokr = _build_summary(raw)
+                            summary, _full, _tokr = _build_summary(
+                                raw, sess.setdefault("prev_tokens", {}))
                             sess["seq"] += 1
                             yield _sse({
                                 "type": "update",
@@ -1659,7 +1683,7 @@ def _watch_event(target: Path, sess: dict, last_mtime, force: bool) -> tuple[dic
         return {"type": "heartbeat", "t": time.time()}, last_mtime
     try:
         raw = json.loads(target.read_text())
-        summary, _full, _tokr = _build_summary(raw)
+        summary, _full, _tokr = _build_summary(raw, sess.setdefault("prev_tokens", {}))
     except json.JSONDecodeError as e:
         # A partial/mid-write read can land here; the next poll recovers.
         return {"type": "error", "detail": f"Invalid JSON: {e}"}, last_mtime
@@ -1853,7 +1877,7 @@ def retokenize_message(req: RetokenizeRequest,
         totals[m["category"]] = totals.get(m["category"], 0) + m["tokens"]
     # Keep the per-position snapshot in step so a later reload diffs against the
     # edit, not the pre-edit text.
-    snap = _PREV_TOKENS.get(tok.name)
+    snap = session.prev_tokens.get(tok.name)
     if isinstance(snap, list) and req.index < len(snap):
         snap[req.index] = (req.new_text, new_ids)
 
