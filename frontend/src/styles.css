@@ -779,6 +779,76 @@ h2 {
   border-color: #1f6feb;
 }
 
+/* Partial-retokenization editor: edit a message in place and re-encode only the
+   changed span (POST /api/retokenize). */
+.retok {
+  margin: 10px 0 14px;
+  padding: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.retok-label {
+  display: block;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.retok-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 120px;
+  resize: vertical;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.retok-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.retok-btn {
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+}
+
+.retok-btn:not(:disabled):hover {
+  border-color: #1f6feb;
+}
+
+.retok-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.retok-dirty {
+  font-size: 12px;
+  color: #d29922;
+}
+
+.retok-err {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: #f85149;
+}
+
+.retok-stats {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
 .content {
   white-space: pre-wrap;
   word-break: break-word;

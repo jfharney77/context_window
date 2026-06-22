@@ -592,6 +592,44 @@ export default function App() {
     }
   }
 
+  // Apply a /api/retokenize result to local state without a full reload.
+  // The backend re-encoded only the edited span server-side; here we mirror its
+  // bookkeeping on our copy: update the edited message, re-derive the running
+  // `start` offsets every downstream message depends on, and refresh the window
+  // totals from the authoritative numbers the endpoint returned.
+  function applyRetokenize(res, newText) {
+    setState((prev) => {
+      if (!prev) return prev
+      const messages = prev.messages.map((m) =>
+        m.index === res.index
+          ? { ...m, tokens: res.tokens, delta: res.tokens, char_count: newText.length,
+              preview: newText.slice(0, 200), estimated: true }
+          : m,
+      )
+      let running = 0
+      for (const m of messages) {
+        m.start = running
+        running += m.tokens
+      }
+      return {
+        ...prev,
+        messages,
+        used_tokens: res.used_tokens,
+        free_tokens: res.free_tokens,
+        pct_used: res.pct_used,
+        totals_by_category: res.totals_by_category,
+      }
+    })
+    setSelected((prev) =>
+      prev && prev.index === res.index
+        ? { ...prev, tokens: res.tokens, char_count: newText.length }
+        : prev,
+    )
+    setDetail((prev) =>
+      prev ? { ...prev, text: newText, token_list: res.token_list } : prev,
+    )
+  }
+
   // Token budget alarm: fire once when usage crosses alarmPct.
   useEffect(() => {
     if (!state) { alarmFiredRef.current = false; setAlarmFired(false); return }
@@ -1287,6 +1325,8 @@ export default function App() {
                   detail={detail ? { ...detail, text: redact(detail.text) } : detail}
                   showTokens={showTokens}
                   onToggleTokens={setShowTokens}
+                  rawText={detail?.text}
+                  onRetokenized={applyRetokenize}
                 />
               )}
             </>

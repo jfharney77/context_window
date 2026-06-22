@@ -2569,3 +2569,65 @@ positive tabindex values.
   MutationObserver-based refresh would keep it current as the app state changes.
 - Build not run here (sandbox blocks `npm`/`vite`); the change is additive
   plain JSX + CSS following established conventions.
+
+---
+
+## [Performance] Partial retokenization — re-tokenize only changed message segments after edits
+
+**Goal:** after an in-place message edit, re-encode only the changed span of
+text instead of the whole message, reusing the unchanged head/tail token ids.
+
+### What was already in place (backend)
+
+The backend already implemented the hard part end-to-end:
+
+- `partial_retokenize(old_text, old_ids, new_text, tok)` — finds the longest
+  common char prefix/suffix, snaps to safe token boundaries (peeling back a
+  `_RETOK_MARGIN` of tokens so context-sensitive BPE merges are re-evaluated),
+  re-encodes only the changed middle, and splices it between reused head/tail
+  ids. A reconstruction guard decodes the spliced ids and falls back to a full
+  re-encode on any mismatch, so output is always identical to `tok.encode`.
+- `POST /api/retokenize` — applies an edit to one loaded message, updates the
+  session's running `start` offsets + window totals, keeps the per-position
+  snapshot in step, and returns reuse stats + fresh token chips.
+- `_build_summary` reuses per-position snapshots so an edited message in a
+  *reloaded* file is also re-encoded by changed span only, with the payoff
+  reported as `partial_retokenized_messages` / `partial_reused_tokens`.
+- Snapshots are owned per-`Session` (and per watch-session) so two clients on
+  the same model never contaminate each other's diff.
+- Full test coverage in `backend/test_main.py` (`test_partial_retok_*`,
+  `test_retokenize_endpoint_*`, `test_build_summary_counts_partial_retok_on_reload`,
+  cross-session isolation).
+
+### What this change adds (frontend — the missing slice)
+
+The `/api/retokenize` endpoint had **no UI driving it**. Added an in-place editor
+so the feature is actually reachable and its payoff is visible:
+
+- `frontend/src/components/MessageDetail.jsx` — new `RetokenizePanel` plus an
+  `✎ Edit` toggle next to the Text/Tokens switch. The panel is a textarea
+  pre-filled with the message's raw (unredacted) text; `↻ Re-tokenize edit`
+  POSTs `{index, new_text}` to `/api/retokenize` and renders the result:
+  whether it was a partial vs. full re-encode, how many tokens were reused
+  verbatim vs. re-encoded, the new count + delta, and the refreshed window %.
+- `frontend/src/App.jsx` — `applyRetokenize(res, newText)` mirrors the backend's
+  bookkeeping on the client copy without a full reload: updates the edited
+  message, re-derives every downstream message's running `start` offset, and
+  refreshes `used/free/pct/totals` from the endpoint's authoritative numbers.
+  Wired to `MessageDetail` via `onRetokenized`; `rawText` passes the unredacted
+  text so editing a redacted message still sends real content to the backend.
+- `frontend/src/styles.css` — `.retok*` styles using the existing CSS theme
+  variables (works across dark/night/light themes).
+
+Session identity is carried automatically by the existing `installSessionFetch`
+monkeypatch, so the edit targets the caller's own loaded state.
+
+### What remains / known limits
+
+- The `editing` toggle in `MessageDetail` persists when switching messages
+  (the inner `RetokenizePanel` re-keys on `selected.index`, so its textarea
+  resets correctly, but the panel stays open). Minor UX; left as-is.
+- Build not run here (sandbox blocks `npm`/`vite`); the change is additive
+  plain JSX + CSS following established conventions. Backend `pytest` is also
+  blocked in this environment, but the partial-retokenize suite already exists
+  and is unchanged by this frontend-only slice.

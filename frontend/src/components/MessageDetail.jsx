@@ -49,6 +49,89 @@ function CopyButton({ text }) {
   )
 }
 
+// In-place editor that re-tokenizes a message by changed span only.
+//
+// POSTs the edited text to `/api/retokenize`, which splices it against the
+// message's existing token ids (see `partial_retokenize` in the backend) so
+// only the edited region is re-encoded. The response carries the payoff —
+// how many tokens were reused verbatim vs. re-encoded — which we surface so the
+// "partial" nature of the work is visible, plus the refreshed window totals the
+// parent needs to keep the context bar aligned.
+function RetokenizePanel({ index, initialText, onRetokenized }) {
+  const [text, setText] = useState(initialText ?? '')
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState(null) // last /api/retokenize response
+  const [err, setErr] = useState(null)
+
+  const dirty = text !== (initialText ?? '')
+
+  async function submit() {
+    setBusy(true)
+    setErr(null)
+    try {
+      const res = await fetch('/api/retokenize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ index, new_text: text }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || res.statusText)
+      setResult(data)
+      onRetokenized?.(data, text)
+    } catch (e) {
+      setErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="retok">
+      <label className="retok-label" htmlFor={`retok-${index}`}>
+        Edit message text, then re-tokenize only the changed span:
+      </label>
+      <textarea
+        id={`retok-${index}`}
+        className="retok-input"
+        value={text}
+        spellCheck={false}
+        onChange={(e) => setText(e.target.value)}
+      />
+      <div className="retok-actions">
+        <button
+          type="button"
+          className="retok-btn"
+          disabled={busy || !dirty}
+          onClick={submit}
+          title="Re-encode only the edited region, reusing unchanged tokens"
+        >
+          {busy ? 'Re-tokenizing…' : '↻ Re-tokenize edit'}
+        </button>
+        {dirty && !busy && <span className="retok-dirty">unsaved edit</span>}
+      </div>
+      {err && <p className="retok-err">⚠ {err}</p>}
+      {result && (
+        <p className="retok-stats" role="status">
+          {result.partial ? (
+            <>
+              <strong>Partial re-tokenize:</strong> reused {fmt(result.reused_tokens)}{' '}
+              token{result.reused_tokens === 1 ? '' : 's'} verbatim, re-encoded only{' '}
+              {fmt(result.retokenized_tokens)}.{' '}
+            </>
+          ) : (
+            <>
+              <strong>Full re-tokenize</strong> (edit too broad to splice).{' '}
+            </>
+          )}
+          Message now {fmt(result.tokens)} tokens (
+          {result.token_delta >= 0 ? '+' : ''}
+          {fmt(result.token_delta)}); window {result.pct_used}% used.
+        </p>
+      )}
+    </div>
+  )
+}
+
 const LAZY_THRESHOLD = 4000
 const LAZY_HEAD = 200
 const LAZY_TAIL = 200
@@ -84,7 +167,8 @@ function LazyText({ text }) {
 // Drill-down for one selected message: metadata plus a Text/Tokens toggle.
 // `detail` (full text + token_list) loads asynchronously, so render a spinner
 // until it arrives.
-export default function MessageDetail({ selected, detail, showTokens, onToggleTokens }) {
+export default function MessageDetail({ selected, detail, showTokens, onToggleTokens, rawText, onRetokenized }) {
+  const [editing, setEditing] = useState(false)
   return (
     <section className="detail">
       <h2>
@@ -111,7 +195,25 @@ export default function MessageDetail({ selected, detail, showTokens, onToggleTo
               Tokens ({fmt(detail.token_list.length)})
             </button>
             <CopyButton text={detail.text} />
+            {onRetokenized && (
+              <button
+                type="button"
+                className={editing ? 'on' : ''}
+                onClick={() => setEditing((v) => !v)}
+                title="Edit this message and re-tokenize only the changed span"
+              >
+                {editing ? '✕ Close edit' : '✎ Edit'}
+              </button>
+            )}
           </div>
+          {editing && (
+            <RetokenizePanel
+              key={selected.index}
+              index={selected.index}
+              initialText={rawText ?? detail.text}
+              onRetokenized={onRetokenized}
+            />
+          )}
           {showTokens ? (
             <div className="tokens">
               {detail.token_list.map((t, i) => (
