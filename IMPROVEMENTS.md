@@ -2,6 +2,68 @@
 
 ---
 
+## [Integration] Slack export ("Share to Slack")
+
+### Summary
+
+A **💬 Share to Slack** button next to the other export actions posts the key
+context stats as a Slack [Block Kit](https://api.slack.com/block-kit) card to a
+team channel via an incoming webhook. The card carries:
+
+- a **header** with a severity emoji (🟢 < 70 %, 🟠 70–90 %, 🔴 ≥ 90 %, matching
+  the in-app `pctSeverity` bands) and the model name,
+- a **fields section**: model, window-fill %, used tokens, window size,
+- a **top-3 heaviest messages** section (index, role/tool, token count, and a
+  short whitespace-collapsed preview), and
+- a **context footer** with message count and an export timestamp.
+
+The webhook URL is stored per-browser in `localStorage` (`cv_slack_webhook`)
+and is set/cleared through an inline ⚙ field next to the button — clicking
+**Share to Slack** with no URL configured pops the field open automatically.
+
+### Why a backend proxy
+
+Slack's webhook host (`hooks.slack.com`) does not return CORS headers, so a
+direct browser `fetch` is blocked. The frontend therefore forwards the
+localStorage URL to a new backend endpoint that makes the POST server-side —
+the same proxy pattern the Gist and Notion exports already use. The URL is
+never persisted server-side and only its path (not the secret token segments)
+is written to the audit log.
+
+### Backend (`backend/main.py`)
+
+- **`ExportSlackRequest`** — `{webhook_url, top_n=3}`.
+- **`_build_slack_blocks(summary, full_messages, top_n)`** — formats the Block
+  Kit payload (with a plain-text `text` fallback for notifications). Only short
+  previews are sent, never full message bodies.
+- **`POST /api/export_slack`** — requires a loaded state; validates the URL is
+  `https://hooks.slack.com/…`; builds the card from `_build_summary` (reusing
+  the existing tokenization cache) and POSTs it via `httpx`. Returns
+  `{ok, pct_used, model}`. Rate-limited with `RATE_LIMIT_HEAVY`.
+
+### Frontend (`frontend/src/App.jsx`, `styles.css`)
+
+- `SLACK_WEBHOOK_KEY` constant; `slackWebhook` / `slackEditing` / `slackStatus`
+  / `slackBusy` state and a `slackInputRef`.
+- `saveSlackWebhook()` persists/clears the URL in localStorage; `shareSlack()`
+  POSTs to the endpoint and shows a transient ok/err status (reusing the
+  `.gist-status` styling).
+- `.slack-config` / `.slack-webhook-input` / `.slack-config-btn` styles.
+
+### Tests (`backend/test_main.py`)
+
+Four tests under a new *slack export* section: requires loaded state, rejects
+non-Slack URLs, posts a well-formed Block Kit card whose top list names the
+heaviest (tool) message, and surfaces a Slack error as a 502.
+
+**Remaining / future work:** no per-channel override (the webhook fixes the
+channel); the preview truncation is fixed at 120 chars; could optionally attach
+the context-bar PNG via a Slack file upload (needs a bot token, not just a
+webhook). Tests were written to match the existing httpx-monkeypatch pattern
+but could not be executed in this sandbox (Python/pytest are blocked here).
+
+---
+
 ## [Polish] Timestamp-aware timeline
 
 ### Summary

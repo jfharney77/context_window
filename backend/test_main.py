@@ -1123,6 +1123,78 @@ def test_export_notion_surfaces_api_error(client, tmp_path, monkeypatch):
     assert "body failed validation" in r.json()["detail"]
 
 
+# --- slack export ----------------------------------------------------------
+
+class _FakeSlackResp:
+    """Stand-in for httpx.Response from a Slack incoming webhook."""
+    def __init__(self, status_code, text="ok"):
+        self.status_code = status_code
+        self.text = text
+
+
+def test_export_slack_requires_loaded_state(client):
+    main._SESSIONS[main.DEFAULT_SESSION_ID] = main.Session(id=main.DEFAULT_SESSION_ID)
+    r = client.post("/api/export_slack",
+                    json={"webhook_url": "https://hooks.slack.com/services/T/B/X"})
+    assert r.status_code == 400
+
+
+def test_export_slack_rejects_non_slack_url(client, tmp_path):
+    load(client, tmp_path, {"model": "gpt-4o", "messages": [{"role": "ai", "content": "hi"}]})
+    r = client.post("/api/export_slack", json={"webhook_url": "https://evil.example.com/x"})
+    assert r.status_code == 400
+    assert "hooks.slack.com" in r.json()["detail"]
+
+
+def test_export_slack_posts_block_kit_with_top_messages(client, tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_post(url, json=None, timeout=None):
+        captured["url"] = url
+        captured["payload"] = json
+        return _FakeSlackResp(200, "ok")
+
+    import httpx
+    monkeypatch.setattr(httpx, "post", fake_post)
+    load(client, tmp_path, {
+        "model": "qwen2.5",
+        "context_window_tokens": 1000,
+        "messages": [
+            {"role": "system", "content": "short"},
+            {"role": "tool", "tool_name": "web_search",
+             "content": "a very long tool result " * 40},
+            {"role": "human", "content": "hi"},
+        ],
+    })
+    webhook = "https://hooks.slack.com/services/T000/B000/XXX"
+    r = client.post("/api/export_slack", json={"webhook_url": webhook})
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    assert captured["url"] == webhook
+    payload = captured["payload"]
+    # Fallback text + a header, two sections and a context block.
+    assert payload["text"].startswith(("🟢", "🟠", "🔴"))
+    assert payload["blocks"][0]["type"] == "header"
+    types = [b["type"] for b in payload["blocks"]]
+    assert types == ["header", "section", "section", "context"]
+    # The heaviest message (the long tool result) is named in the top list.
+    top_text = payload["blocks"][2]["text"]["text"]
+    assert "web_search" in top_text
+
+
+def test_export_slack_surfaces_slack_error(client, tmp_path, monkeypatch):
+    def fake_post(url, json=None, timeout=None):
+        return _FakeSlackResp(404, "no_service")
+
+    import httpx
+    monkeypatch.setattr(httpx, "post", fake_post)
+    load(client, tmp_path, {"model": "gpt-4o", "messages": [{"role": "ai", "content": "hi"}]})
+    r = client.post("/api/export_slack",
+                    json={"webhook_url": "https://hooks.slack.com/services/T/B/X"})
+    assert r.status_code == 502
+    assert "no_service" in r.json()["detail"]
+
+
 # --- message retry planner -------------------------------------------------
 
 def test_retry_planner_no_state_returns_400(client):

@@ -32,6 +32,7 @@ const RECENTS_MAX = 8
 const ANNOTATIONS_KEY = 'cv_annotations'
 const THEME_KEY = 'cv_role_theme'
 const BOOKMARKS_KEY = 'cv_bookmarks'
+const SLACK_WEBHOOK_KEY = 'cv_slack_webhook'
 
 // Color the "Used (X%)" readout by how full the context window is: comfortable
 // (green) under 75%, getting tight (amber) at 75–90%, and near-overflow (red)
@@ -195,6 +196,15 @@ export default function App() {
   // "Export to Notion" status: null | {ok, msg, url?} for a transient confirmation.
   const [notionStatus, setNotionStatus] = useState(null)
   const [notionBusy, setNotionBusy] = useState(false)
+  // "Share to Slack" — webhook URL lives in localStorage (per the team), the
+  // status is a transient confirmation, and `slackEditing` toggles the inline
+  // webhook-URL field.
+  const [slackWebhook, setSlackWebhook] = useState(() => {
+    try { return localStorage.getItem(SLACK_WEBHOOK_KEY) || '' } catch { return '' }
+  })
+  const [slackEditing, setSlackEditing] = useState(false)
+  const [slackStatus, setSlackStatus] = useState(null)
+  const [slackBusy, setSlackBusy] = useState(false)
   // Bookmarks — pinned message indices for quick jump navigation.
   const [bookmarks, setBookmarks] = useState(loadBookmarks)
   // Annotation layer
@@ -223,6 +233,7 @@ export default function App() {
   const dragDepth = useRef(0) // balances enter/leave so child elements don't flicker
   const inputRef = useRef(null)
   const fileRef = useRef(null)
+  const slackInputRef = useRef(null)
 
   // Reflect the chosen appearance on <html data-theme> and persist it. Setting
   // it on the document root lets the CSS-variable palettes flip everything.
@@ -696,6 +707,40 @@ export default function App() {
       setNotionStatus({ ok: false, msg: e.message })
     } finally {
       setNotionBusy(false)
+    }
+  }
+
+  function saveSlackWebhook(url) {
+    const v = (url || '').trim()
+    setSlackWebhook(v)
+    try {
+      if (v) localStorage.setItem(SLACK_WEBHOOK_KEY, v)
+      else localStorage.removeItem(SLACK_WEBHOOK_KEY)
+    } catch { /* private mode — keep it in memory for this session */ }
+  }
+
+  // One-click "Share to Slack": POST the model / fill-% / top-3 heaviest
+  // messages as a Block Kit card to the team's incoming webhook. The webhook
+  // URL lives in localStorage; the backend proxies the POST (Slack's webhook
+  // host blocks browser CORS) and never stores the URL.
+  async function shareSlack() {
+    const url = (slackWebhook || '').trim()
+    if (!url) { setSlackEditing(true); return }
+    setSlackBusy(true)
+    setSlackStatus(null)
+    try {
+      const res = await fetch('/api/export_slack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ webhook_url: url }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || res.statusText)
+      setSlackStatus({ ok: true, msg: `Posted to Slack — ${data.model} at ${data.pct_used}% full` })
+    } catch (e) {
+      setSlackStatus({ ok: false, msg: e.message })
+    } finally {
+      setSlackBusy(false)
     }
   }
 
@@ -1274,6 +1319,70 @@ export default function App() {
                           Open page
                         </a>
                       </>
+                    )}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="ghost export-btn"
+                  onClick={shareSlack}
+                  disabled={slackBusy}
+                  title={slackWebhook
+                    ? 'Post model · fill% · top-3 heaviest messages as a Block Kit card to your Slack webhook'
+                    : 'Set a Slack incoming-webhook URL, then post the context-health card to your channel'}
+                >
+                  {slackBusy ? '… Posting' : '💬 Share to Slack'}
+                </button>
+                <button
+                  type="button"
+                  className="ghost export-btn slack-config-btn"
+                  onClick={() => setSlackEditing((v) => !v)}
+                  title="Configure the Slack incoming-webhook URL (stored in this browser)"
+                  aria-label="Configure Slack webhook"
+                  aria-expanded={slackEditing}
+                >
+                  ⚙
+                </button>
+                {slackStatus && (
+                  <span
+                    className={`gist-status ${slackStatus.ok ? 'ok' : 'err'}`}
+                    role="status"
+                  >
+                    {slackStatus.msg}
+                  </span>
+                )}
+                {slackEditing && (
+                  <span className="slack-config" role="group" aria-label="Slack webhook settings">
+                    <input
+                      type="url"
+                      className="slack-webhook-input"
+                      placeholder="https://hooks.slack.com/services/…"
+                      defaultValue={slackWebhook}
+                      autoFocus
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          saveSlackWebhook(e.currentTarget.value)
+                          setSlackEditing(false)
+                        }
+                      }}
+                      ref={(el) => { slackInputRef.current = el }}
+                    />
+                    <button
+                      type="button"
+                      className="ghost export-btn"
+                      onClick={() => { saveSlackWebhook(slackInputRef.current?.value); setSlackEditing(false) }}
+                    >
+                      Save
+                    </button>
+                    {slackWebhook && (
+                      <button
+                        type="button"
+                        className="ghost export-btn"
+                        onClick={() => { saveSlackWebhook(''); if (slackInputRef.current) slackInputRef.current.value = '' }}
+                        title="Forget the saved webhook URL"
+                      >
+                        Clear
+                      </button>
                     )}
                   </span>
                 )}

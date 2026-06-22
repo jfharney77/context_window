@@ -3382,6 +3382,111 @@ def export_notion(request: Request, req: ExportNotionRequest,
 
 
 # ---------------------------------------------------------------------------
+# Slack export — POST a Block Kit "context health" card to an incoming webhook
+# ---------------------------------------------------------------------------
+
+class ExportSlackRequest(BaseModel):
+    """Slack incoming-webhook target for the context-health share.
+
+    ``webhook_url`` is the team's incoming-webhook URL; it lives in the
+    browser's localStorage (never on the server) and is forwarded here so the
+    POST is made server-side, sidestepping the CORS restrictions Slack's
+    webhook host enforces on browser requests. ``top_n`` caps the heaviest-
+    message bullets (default 3).
+    """
+    webhook_url: str
+    top_n: int = 3
+
+
+def _build_slack_blocks(summary: dict, full_messages: list[dict], top_n: int) -> dict:
+    """Format the key context stats as a Slack Block Kit message payload.
+
+    Shows the model, the window-fill percentage (with a severity emoji), and
+    the ``top_n`` heaviest messages by token count. No message bodies are sent
+    beyond a short, whitespace-collapsed preview so a transcript can be shared
+    to a channel without leaking the full conversation.
+    """
+    model = summary.get("model", "unknown")
+    pct = summary.get("pct_used", 0)
+    used = summary.get("used_tokens", 0)
+    window = summary.get("context_window_tokens", 0)
+    # Match the frontend's severity bands (see pctSeverity in App.jsx).
+    emoji = "🔴" if pct >= 90 else "🟠" if pct >= 70 else "🟢"
+
+    heaviest = sorted(full_messages, key=lambda m: m.get("tokens", 0), reverse=True)[:max(1, top_n)]
+    lines = []
+    for rank, m in enumerate(heaviest, 1):
+        role = m.get("role") or m.get("category") or "?"
+        label = f"{role}/{m['tool_name']}" if m.get("tool_name") else role
+        preview = " ".join((m.get("preview") or "").split())[:120] or "—"
+        lines.append(
+            f"*{rank}.* `#{m.get('index', '?')}` *{label}* — "
+            f"{m.get('tokens', 0):,} tok\n    _{preview}_"
+        )
+
+    blocks = [
+        {"type": "header",
+         "text": {"type": "plain_text", "text": f"{emoji} Context health — {model}", "emoji": True}},
+        {"type": "section", "fields": [
+            {"type": "mrkdwn", "text": f"*Model*\n{model}"},
+            {"type": "mrkdwn", "text": f"*Window fill*\n{pct}%"},
+            {"type": "mrkdwn", "text": f"*Used*\n{used:,} tok"},
+            {"type": "mrkdwn", "text": f"*Window*\n{window:,} tok"},
+        ]},
+        {"type": "section",
+         "text": {"type": "mrkdwn", "text": f"*Top {len(heaviest)} heaviest messages*\n" + "\n".join(lines)}},
+        {"type": "context", "elements": [
+            {"type": "mrkdwn",
+             "text": f"Context Visualizer · {summary.get('message_count', len(full_messages))} messages · "
+                     f"shared {datetime.now(timezone.utc).isoformat(timespec='seconds')}"}]},
+    ]
+    # Fallback text for notifications / clients that don't render blocks.
+    fallback = f"{emoji} {model}: context {pct}% full ({used:,}/{window:,} tok)"
+    return {"text": fallback, "blocks": blocks}
+
+
+@app.post("/api/export_slack")
+@limiter.limit(RATE_LIMIT_HEAVY)
+def export_slack(request: Request, req: ExportSlackRequest,
+                 session: "Session" = Depends(get_session),
+                 _auth: None = Depends(_verify_api_key)):
+    """Forward a Block Kit context-health card to a Slack incoming webhook.
+
+    The webhook URL is supplied by the browser (stored in its localStorage);
+    we only accept ``https://hooks.slack.com/`` URLs and proxy the POST so the
+    request succeeds despite Slack's webhook CORS policy. Returns ``{ok: True}``
+    on Slack's ``ok`` response. The URL is never logged in full.
+    """
+    if not session.messages:
+        raise HTTPException(400, "No state loaded")
+
+    url = (req.webhook_url or "").strip()
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or parsed.netloc != "hooks.slack.com":
+        raise HTTPException(
+            400,
+            "webhook_url must be a Slack incoming webhook "
+            "(https://hooks.slack.com/services/...).",
+        )
+
+    summary, full_messages, _ = _build_summary(session.state)
+    payload = _build_slack_blocks(summary, full_messages, req.top_n)
+
+    import httpx
+    try:
+        resp = httpx.post(url, json=payload, timeout=15.0)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"Could not reach Slack: {e}")
+    if resp.status_code != 200:
+        # Slack returns a short plaintext reason (e.g. "no_service", "invalid_payload").
+        raise HTTPException(502, f"Slack rejected the message ({resp.status_code}): {resp.text[:200]}")
+
+    audit_log.info("export_slack session=%s path=%s pct=%s",
+                   session.id, parsed.path, summary.get("pct_used"))
+    return {"ok": True, "pct_used": summary.get("pct_used"), "model": summary.get("model")}
+
+
+# ---------------------------------------------------------------------------
 # Sibling run discovery — list loadable state files from partner projects
 # ---------------------------------------------------------------------------
 
