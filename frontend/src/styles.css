@@ -3577,3 +3577,299 @@ button.primary:hover {
   color: #cf222e;
   background: #ffebe9;
 }
+
+/* ── WCAG 2.1 Accessibility Audit Panel ──────────────────────────────────── */
+
+.a11y-audit-section {
+  margin-top: 32px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.a11y-toggle {
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.a11y-header-badge {
+  background: #4d1a1a;
+  border: 1px solid #f85149;
+  color: #f85149;
+  border-radius: 4px;
+  padding: 1px 7px;
+  font-size: 11px;
+  margin-left: 6px;
+}
+
+.a11y-audit-body {
+  margin-top: 12px;
+  padding: 16px 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.a11y-intro {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin: 0 0 16px;
+  line-height: 1.55;
+}
+
+.a11y-intro strong {
+  color: var(--text-2);
+}
+
+.a11y-section-head {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin: 20px 0 8px;
+  border-bottom: 1px solid var(--surface-3);
+  padding-bottom: 5px;
+}
+
+.a11y-section-head:first-of-type {
+  margin-top: 0;
+}
+
+/* Theme picker */
+.a11y-theme-picker {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.a11y-theme-btn {
+  padding: 5px 12px;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background 0.1s, color 0.1s;
+}
+
+.a11y-theme-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.a11y-theme-btn.active {
+  background: #1f6feb22;
+  border-color: #1f6feb;
+  color: var(--text);
+}
+
+.a11y-fail-badge {
+  background: #4d1a1a;
+  border: 1px solid #f85149;
+  color: #f85149;
+  border-radius: 8px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+/* Contrast table */
+.a11y-table-scroll {
+  overflow-x: auto;
+  margin-bottom: 4px;
+}
+
+.a11y-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.a11y-table th,
+.a11y-table td {
+  padding: 6px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--surface-3);
+  vertical-align: middle;
+}
+
+.a11y-table th {
+  color: var(--text-muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+  background: var(--surface-2);
+}
+
+.a11y-table tr:last-child td {
+  border-bottom: none;
+}
+
+/* Row tint by WCAG result */
+.a11y-cr-fail td:first-child {
+  border-left: 3px solid #f85149;
+}
+
+.a11y-cr-aa td:first-child {
+  border-left: 3px solid #3fb950;
+}
+
+.a11y-cr-aaa td:first-child {
+  border-left: 3px solid #58a6ff;
+}
+
+/* Color swatches */
+.a11y-swatches {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.a11y-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid rgba(128, 128, 128, 0.3);
+  flex-shrink: 0;
+}
+
+/* "Aa" sample text */
+.a11y-sample-text {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 13px;
+  font-weight: 700;
+  border: 1px solid rgba(128, 128, 128, 0.2);
+  white-space: nowrap;
+}
+
+/* Pair label column */
+.a11y-large-tag {
+  color: var(--text-faint);
+  font-size: 10px;
+  margin-left: 4px;
+}
+
+/* Ratio column */
+.a11y-ratio {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+  text-align: right;
+}
+
+/* WCAG grade badge */
+.a11y-grade {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  min-width: 36px;
+}
+
+.a11y-grade-aaa {
+  background: #0e2a1a;
+  border: 1px solid #2da44e;
+  color: #3fb950;
+}
+
+.a11y-grade-aa {
+  background: #0e1e2a;
+  border: 1px solid #1f6feb;
+  color: #58a6ff;
+}
+
+.a11y-grade-fail {
+  background: #2d0a0a;
+  border: 1px solid #f85149;
+  color: #f85149;
+}
+
+/* Checklist */
+.a11y-checklist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.a11y-check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 3px 0;
+}
+
+.a11y-check-icon {
+  flex-shrink: 0;
+  width: 14px;
+  font-size: 12px;
+  margin-top: 1px;
+}
+
+/* Pass: green tick */
+.a11y-pass .a11y-check-icon { color: #3fb950; }
+.a11y-pass { color: var(--text-2); }
+
+/* Gap: amber triangle (known limitation, not a hard fail) */
+.a11y-gap .a11y-check-icon { color: #d29922; }
+.a11y-gap { color: var(--text-muted); }
+
+/* Fail: red cross (DOM scan failure) */
+.a11y-fail .a11y-check-icon { color: #f85149; }
+.a11y-fail { color: var(--text-2); }
+
+/* DOM scan note */
+.a11y-dom-note {
+  font-size: 11px;
+  color: var(--text-faint);
+  margin: 0 0 8px;
+  font-style: italic;
+}
+
+/* Light-mode overrides for grade badges */
+:root[data-theme='light'] .a11y-grade-aaa {
+  background: #dafbe1;
+  border-color: #2da44e;
+  color: #1a7f37;
+}
+
+:root[data-theme='light'] .a11y-grade-aa {
+  background: #ddf4ff;
+  border-color: #0969da;
+  color: #0550ae;
+}
+
+:root[data-theme='light'] .a11y-grade-fail {
+  background: #ffebe9;
+  border-color: #ff8182;
+  color: #cf222e;
+}
+
+:root[data-theme='light'] .a11y-fail-badge {
+  background: #ffebe9;
+  border-color: #ff8182;
+  color: #cf222e;
+}
+
+:root[data-theme='light'] .a11y-header-badge {
+  background: #ffebe9;
+  border-color: #ff8182;
+  color: #cf222e;
+}

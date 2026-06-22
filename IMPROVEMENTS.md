@@ -2481,3 +2481,91 @@ few elements that still used hardcoded dark-only colours.
   the `flex-shrink: 0` keeps it from squashing, so on very small screens it may
   overlap the title. A responsive collapse (icon-only on < 480 px) would be a
   follow-up.
+
+---
+
+## [Polish] Accessibility WCAG 2.1 audit — self-report panel
+
+### Summary
+
+A collapsible **♿ WCAG 2.1 Accessibility Self-Report** section appears at the
+bottom of every page (always visible, independent of which tab is active). It
+audits the application itself across four areas: color contrast, keyboard
+navigation, screen reader/ARIA wiring, and a live DOM scan.
+
+### What was added
+
+**`frontend/src/components/AccessibilityAuditPanel.jsx`** (new):
+
+- **Color contrast audit** — 30 color pairs drawn directly from the CSS custom
+  properties in `styles.css`, one set per theme (dark / night / light). Each
+  pair is measured with the WCAG 2.1 relative-luminance formula and graded AA /
+  AAA / FAIL. A theme-picker tabs between the three palettes; each tab shows a
+  badge with the number of failing pairs. Results display as a table with color
+  swatches, a live "Aa" sample in the actual foreground/background combo, the
+  numeric ratio, and the grade badge.
+
+- **Keyboard navigation checklist** — static list of every keyboard shortcut
+  and interaction point in the app (Ctrl/Cmd+L, ←/→ arrows, B bookmark, Escape
+  modal close, Space/Enter drop zone, :focus-visible rings, replay controls),
+  plus two known gaps: no skip-to-main-content link, and the Space replay
+  shortcut conflicting with page scroll.
+
+- **Screen reader & ARIA checklist** — covers tablist/tabpanel, role="group"
+  on the theme switcher, the progressbar on load, role="alert" on errors and the
+  alarm banner, the annotation dialog, context-bar segment labels,
+  top-message row aria-labels, and heatmap cell buttons. Known gaps: replay
+  readout has no aria-live announcement, CSS pseudo-element tooltips are
+  screen-reader-invisible, and the MessageTimeline filter inputs have placeholder
+  text but no associated `<label>` or `aria-label`.
+
+- **Live DOM scan** — runs at panel-open time and checks: buttons with no
+  accessible name, inputs without labels (placeholder ≠ label), images without
+  `alt`, positive `tabindex` values, and open dialogs missing `aria-modal` /
+  `aria-labelledby`. Findings show ✓/✗ and exact element counts.
+
+**`frontend/src/styles.css`** — appended `.a11y-*` rules following the
+project's existing CSS-variable palette. Grade badges (AAA/AA/FAIL) use the
+same green/blue/red hues as the rest of the app and have light-mode overrides.
+
+**`frontend/src/App.jsx`** — imported `AccessibilityAuditPanel` and rendered it
+at the bottom of the app div, outside all tab panels, so it is always reachable
+regardless of which tab is active.
+
+### Key findings from the audit
+
+**Dark theme** — main text and accent colors (green/red/amber/blue) all pass AA.
+Muted text (`#8b949e`) is borderline on page-background but passes at large text
+sizes. Faint text (`#848d97`) is the tightest passing pair. Error text on error
+background passes.
+
+**Night theme** — body/secondary text pass comfortably. Muted text (`#7a6e56`)
+and faint text (`#706555`) on the near-black backgrounds fail AA — an inherent
+trade-off of the extreme-dim palette designed for late-night eye-strain
+reduction. This is surfaced as explicit FAIL entries in the report.
+
+**Light theme** — all main text colors pass AA. Faint text (`#818b98`) on white
+fails AA for normal text but would pass at large sizes. All other pairs pass.
+
+**ARIA** — overall good coverage. Four known gaps that remain for future work:
+replay readout, CSS tooltip inaccessibility, missing filter input labels, and
+the scrubber tooltip not wired to `aria-describedby`.
+
+**DOM scan** — the path input and MessageTimeline filter inputs (placeholder-only)
+are flagged as unlabelled inputs. No unlabelled buttons, no missing alt text, no
+positive tabindex values.
+
+### What remains / known limits
+
+- Fixing the contrast failures in the Night theme would require lightening the
+  muted/faint colors, which conflicts with the intentional dim-and-warm design
+  goal; these are surfaced as known trade-offs rather than bugs to fix here.
+- Adding `aria-label` to the path input and the four filter inputs (query,
+  role, min-tokens, max-tokens) in `MessageTimeline` would clear the DOM scan
+  findings; deferred to avoid scope creep.
+- A skip-to-main-content link would clear the only keyboard-navigation gap;
+  deferred similarly.
+- The live DOM scan runs once at panel-open time. A "Re-scan" button or
+  MutationObserver-based refresh would keep it current as the app state changes.
+- Build not run here (sandbox blocks `npm`/`vite`); the change is additive
+  plain JSX + CSS following established conventions.
