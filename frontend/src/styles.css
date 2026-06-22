@@ -1311,6 +1311,101 @@ h2 {
   color: #3fb950;
 }
 
+/* --- System-prompt diff -------------------------------------------------- */
+
+.spd {
+  margin-top: 4px;
+}
+
+.spd-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.spd-head h3 {
+  font-size: 15px;
+  margin: 0 0 10px;
+}
+
+.spd-stats {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.spd-stat {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+.spd-add {
+  color: #f85149;
+}
+
+.spd-del {
+  color: #3fb950;
+}
+
+.spd-meta {
+  display: flex;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+
+.spd-meta .approx {
+  color: #d29922;
+}
+
+.spd-note {
+  font-size: 13px;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin: 0;
+}
+
+.spd-body {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 380px;
+  overflow-y: auto;
+}
+
+/* Inline word-level highlights — added text reads green, removed text reads
+   struck-through red, matching the convention of a unified text diff. */
+.spd-ins {
+  background: rgba(63, 185, 80, 0.22);
+  color: var(--text);
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
+.spd-rem {
+  background: rgba(248, 81, 73, 0.18);
+  color: var(--text-muted);
+  text-decoration: line-through;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
 /* --- Branch comparison --------------------------------------------------- */
 
 .branch-summary {

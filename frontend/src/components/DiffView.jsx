@@ -33,6 +33,63 @@ function MiniBar({ state }) {
     )
 }
 
+function SystemPromptDiff({ spd }) {
+    const empty = spd.tokens_a === 0 && spd.tokens_b === 0
+    return (
+        <div className="spd">
+            <div className="spd-head">
+                <h3>System prompt diff</h3>
+                <div className="spd-stats">
+                    {spd.added_tokens > 0 && (
+                        <span className="spd-stat spd-add" title="Tokens added by new instructions">
+                            +{fmt(spd.added_tokens)} tok added
+                        </span>
+                    )}
+                    {spd.removed_tokens > 0 && (
+                        <span className="spd-stat spd-del" title="Tokens removed">
+                            −{fmt(spd.removed_tokens)} tok removed
+                        </span>
+                    )}
+                    <span
+                        className={`spd-stat spd-net ${spd.net_token_delta > 0 ? 'delta-pos' : spd.net_token_delta < 0 ? 'delta-neg' : ''}`}
+                        title="Net change in system-prompt token cost (B − A)"
+                    >
+                        net {spd.net_token_delta > 0 ? '+' : ''}{fmt(spd.net_token_delta)} tok
+                    </span>
+                </div>
+            </div>
+
+            <div className="spd-meta">
+                <span>A: <strong>{fmt(spd.tokens_a)}</strong> tok</span>
+                <span>B: <strong>{fmt(spd.tokens_b)}</strong> tok</span>
+                <span className={spd.tokenizer_approximate ? 'approx' : ''}>{spd.tokenizer}</span>
+            </div>
+
+            {empty ? (
+                <p className="spd-note">Neither run has a system prompt.</p>
+            ) : !spd.changed ? (
+                <p className="spd-note">System prompts are identical.</p>
+            ) : (
+                <pre className="spd-body">
+                    {spd.segments.map((seg, i) =>
+                        seg.type === 'equal' ? (
+                            <span key={i}>{seg.text}</span>
+                        ) : (
+                            <span
+                                key={i}
+                                className={seg.type === 'insert' ? 'spd-ins' : 'spd-rem'}
+                                title={`${seg.type === 'insert' ? 'Added' : 'Removed'} — ${fmt(seg.tokens)} tokens`}
+                            >
+                                {seg.text}
+                            </span>
+                        )
+                    )}
+                </pre>
+            )}
+        </div>
+    )
+}
+
 export default function DiffView() {
     const [pathA, setPathA] = useState('')
     const [pathB, setPathB] = useState('')
@@ -166,6 +223,9 @@ export default function DiffView() {
                             </div>
                         ))}
                     </div>
+
+                    {/* System-prompt word-level diff */}
+                    {diff.system_prompt_diff && <SystemPromptDiff spd={diff.system_prompt_diff} />}
 
                     {/* Delta table */}
                     <div className="diff-delta">

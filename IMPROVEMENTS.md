@@ -2674,3 +2674,53 @@ established export-button conventions.
 **Remaining / future work:** mode/public are exposed via the API but the button
 hard-codes `summary`; a small dropdown (summary vs full, secret vs public) could
 surface them in the UI. Optionally support GitHub Enterprise base URLs via env.
+
+## [New capability] System-prompt diff viewer — word-level diff in /api/diff
+
+When two state files are loaded into the **Diff** tab, the side-by-side context
+comparison now includes a **System prompt diff**: an inline, word-level
+highlighted diff of the two runs' system prompts, with the token cost of every
+added/removed instruction surfaced — so prompt-engineering iterations are
+auditable and you can see exactly what each change costs in context budget.
+
+**Backend** (`backend/main.py`):
+- `_system_prompt_text(raw)` concatenates the content of every `role: "system"`
+  message in a state (multi-part system prompts are joined in order with a blank
+  line) so the diff sees one coherent block.
+- `_system_prompt_diff(text_a, text_b, tok)` does a word-level diff via
+  `difflib.SequenceMatcher` over tokens split with `\S+|\s+` (words *and* the
+  whitespace between them, so the reassembled segments are byte-for-byte the
+  originals and a pure re-wrap still shows up). Returns ordered
+  `segments: [{type: equal|insert|delete, text, tokens}]`, each side's total
+  system-prompt token count, and `added_tokens` / `removed_tokens` /
+  `net_token_delta`. Insert/delete segments carry their standalone token cost
+  (counted with side B's resolved tokenizer — the budget a new instruction
+  actually spends); equal segments carry 0 to keep the payload light.
+- `POST /api/diff` now returns an extra `system_prompt_diff` key. Purely
+  additive — the existing bars/delta-table response is unchanged.
+
+**Frontend** (`frontend/src/components/DiffView.jsx`, `styles.css`): a new
+`SystemPromptDiff` component renders above the category-delta table. It shows
+`+N tok added` / `−N tok removed` / `net ±N tok` chips, each side's total, the
+tokenizer (flagged when approximate), and the inline diff (`<pre>` with added
+text highlighted green and removed text struck-through red, each span titled
+with its token count). Identical and empty system prompts get a clear note
+instead of an empty diff.
+
+**Tests** (`backend/test_main.py`): 3 new tests assert the diff is present and
+reconstructs both sides exactly (non-deleted segments == B, non-inserted == A),
+that equal segments cost 0 and `net_token_delta == tokens_b - tokens_a`, that
+identical prompts report `changed: false` with zero deltas, and that a
+multi-part system prompt removed in B yields `tokens_b == 0` and a negative net
+delta.
+
+**Not run here:** `pytest` and `npm`/`vite` are blocked by this environment's
+sandbox, so the new tests and a production build weren't executed. The backend
+change is additive and the new tests follow the existing path-based `/api/diff`
+patterns; the frontend change is plain JSX/CSS matching the established
+`DiffView` conventions.
+
+**Remaining / future work:** the diff is whole-prompt; it could optionally align
+on a per-system-message basis when a run has several. A "copy added instructions"
+affordance and collapsing long unchanged runs (context folding) would help on
+very large prompts.

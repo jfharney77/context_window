@@ -5,6 +5,7 @@ token-level breakdown of the context window.
 """
 
 import asyncio
+import difflib
 import functools
 import hashlib
 import json
@@ -2076,6 +2077,86 @@ class DiffRequest(BaseModel):
     label_b: str = "B"
 
 
+def _system_prompt_text(raw: dict) -> str:
+    """The concatenated content of every system message in a state file.
+
+    Most runs carry a single system message, but multi-part system prompts (a
+    base persona + appended tool instructions, say) are joined in order with a
+    blank line so the diff sees one coherent block.
+    """
+    parts = [
+        m.get("content", "") or ""
+        for m in (raw.get("messages") or [])
+        if isinstance(m, dict) and m.get("role") == "system"
+    ]
+    return "\n\n".join(p for p in parts if p)
+
+
+# Split into words *and* the whitespace between them so the reassembled diff is
+# byte-for-byte the original text — whitespace-only changes (a re-wrap) still
+# show up, and rendering can just concatenate segment texts.
+_WORD_RE = re.compile(r"\S+|\s+")
+
+
+def _system_prompt_diff(text_a: str, text_b: str, tok: "Tokenizer") -> dict:
+    """Word-level diff of two system prompts plus the token cost of the change.
+
+    Returns ``segments`` — an ordered list of ``{type, text, tokens}`` where
+    ``type`` is ``equal`` | ``insert`` | ``delete`` — so the UI can render an
+    inline highlighted diff. ``tokens`` on insert/delete segments is that span's
+    standalone token count (its contribution to context cost); equal segments
+    carry 0 to keep the payload light. Also returns each side's total system-
+    prompt token count and the added/removed/net token deltas, so the cost of
+    every added instruction is auditable.
+
+    ``tok`` is the tokenizer resolved for side B's model — the one whose budget a
+    newly-added instruction actually spends.
+    """
+    words_a = _WORD_RE.findall(text_a)
+    words_b = _WORD_RE.findall(text_b)
+    sm = difflib.SequenceMatcher(a=words_a, b=words_b, autojunk=False)
+
+    segments: list[dict] = []
+    added_tokens = 0
+    removed_tokens = 0
+
+    def _emit(kind: str, text: str) -> None:
+        nonlocal added_tokens, removed_tokens
+        if not text:
+            return
+        n = count_tokens(text, tok) if kind != "equal" else 0
+        if kind == "insert":
+            added_tokens += n
+        elif kind == "delete":
+            removed_tokens += n
+        segments.append({"type": kind, "text": text, "tokens": n})
+
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op == "equal":
+            _emit("equal", "".join(words_a[i1:i2]))
+        elif op == "delete":
+            _emit("delete", "".join(words_a[i1:i2]))
+        elif op == "insert":
+            _emit("insert", "".join(words_b[j1:j2]))
+        elif op == "replace":
+            _emit("delete", "".join(words_a[i1:i2]))
+            _emit("insert", "".join(words_b[j1:j2]))
+
+    tokens_a = count_tokens(text_a, tok) if text_a else 0
+    tokens_b = count_tokens(text_b, tok) if text_b else 0
+    return {
+        "segments": segments,
+        "tokens_a": tokens_a,
+        "tokens_b": tokens_b,
+        "added_tokens": added_tokens,
+        "removed_tokens": removed_tokens,
+        "net_token_delta": tokens_b - tokens_a,
+        "changed": text_a != text_b,
+        "tokenizer": tok.name,
+        "tokenizer_approximate": tok.approximate,
+    }
+
+
 @app.post("/api/diff")
 @limiter.limit(RATE_LIMIT_HEAVY)
 def diff_states(request: Request, req: DiffRequest, _auth: None = Depends(_verify_api_key)):
@@ -2105,7 +2186,11 @@ def diff_states(request: Request, req: DiffRequest, _auth: None = Depends(_verif
     raw_a = load_raw(req.path_a, req.content_a)
     raw_b = load_raw(req.path_b, req.content_b)
     summary_a, _, _ = _build_summary(raw_a)
-    summary_b, _, _ = _build_summary(raw_b)
+    summary_b, _, tok_b = _build_summary(raw_b)
+
+    system_prompt_diff = _system_prompt_diff(
+        _system_prompt_text(raw_a), _system_prompt_text(raw_b), tok_b
+    )
 
     all_cats = sorted(
         set(summary_a["totals_by_category"]) | set(summary_b["totals_by_category"])
@@ -2120,6 +2205,7 @@ def diff_states(request: Request, req: DiffRequest, _auth: None = Depends(_verif
         "b": {**summary_b, "label": req.label_b},
         "delta_by_category": delta,
         "used_delta": summary_b["used_tokens"] - summary_a["used_tokens"],
+        "system_prompt_diff": system_prompt_diff,
     }
 
 

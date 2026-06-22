@@ -1327,3 +1327,63 @@ def test_retokenize_index_out_of_range(client, tmp_path):
                             "messages": [{"role": "human", "content": "hi"}]})
     r = client.post("/api/retokenize", json={"index": 9, "new_text": "x"})
     assert r.status_code == 404
+
+
+# --- system-prompt diff (in /api/diff) -------------------------------------
+
+def _diff(client, tmp_path, state_a, state_b):
+    return client.post("/api/diff", json={
+        "path_a": write_state(tmp_path / "a", state_a),
+        "path_b": write_state(tmp_path / "b", state_b),
+    }).json()
+
+
+def test_system_prompt_diff_present_and_word_level(client, tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    a = {"model": "gpt-4", "messages": [
+        {"role": "system", "content": "Keep the report under 500 words."},
+        {"role": "human", "content": "go"}]}
+    b = {"model": "gpt-4", "messages": [
+        {"role": "system", "content": "Keep the report under 300 words and cite sources."},
+        {"role": "human", "content": "go"}]}
+    spd = _diff(client, tmp_path, a, b)["system_prompt_diff"]
+    assert spd["changed"] is True
+    # Reassembling non-deleted segments yields B; non-inserted yields A.
+    rebuilt_b = "".join(s["text"] for s in spd["segments"] if s["type"] != "delete")
+    rebuilt_a = "".join(s["text"] for s in spd["segments"] if s["type"] != "insert")
+    assert rebuilt_b == "Keep the report under 300 words and cite sources."
+    assert rebuilt_a == "Keep the report under 500 words."
+    # "500" was unchanged-context but the word itself changed, so there is an
+    # insert carrying a positive token cost.
+    assert spd["added_tokens"] > 0
+    assert spd["net_token_delta"] == spd["tokens_b"] - spd["tokens_a"]
+    assert all(s["tokens"] == 0 for s in spd["segments"] if s["type"] == "equal")
+
+
+def test_system_prompt_diff_identical(client, tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    s = {"model": "gpt-4", "messages": [
+        {"role": "system", "content": "You are helpful."},
+        {"role": "human", "content": "hi"}]}
+    spd = _diff(client, tmp_path, s, dict(s))["system_prompt_diff"]
+    assert spd["changed"] is False
+    assert spd["added_tokens"] == 0 and spd["removed_tokens"] == 0
+    assert spd["net_token_delta"] == 0
+
+
+def test_system_prompt_diff_multipart_joined(client, tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    a = {"model": "gpt-4", "messages": [
+        {"role": "system", "content": "Persona."},
+        {"role": "system", "content": "Tools rules."},
+        {"role": "human", "content": "hi"}]}
+    b = {"model": "gpt-4", "messages": [
+        {"role": "human", "content": "hi"}]}
+    spd = _diff(client, tmp_path, a, b)["system_prompt_diff"]
+    # All of A's system text is removed; B has none.
+    assert spd["tokens_b"] == 0
+    assert spd["removed_tokens"] > 0
+    assert spd["net_token_delta"] < 0
