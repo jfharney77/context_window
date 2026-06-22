@@ -1673,3 +1673,73 @@ def test_metrics_reports_loaded_session(client, tmp_path):
     assert 'context_window_messages{session="' + sid + '",model="gpt-4o",role="system"} 1' in body
     assert 'context_window_messages{session="' + sid + '",model="gpt-4o",role="human"} 1' in body
     assert 'context_window_messages{session="' + sid + '",model="gpt-4o",role="ai"} 1' in body
+
+
+# --- File as bug (Linear / Jira ticket export) -----------------------------
+
+def _bug_state():
+    return {"model": "gpt-4o", "context_window_tokens": 1000, "messages": [
+        {"role": "system", "content": "You are helpful."},
+        {"role": "human", "content": "hello there how are you"},
+        {"role": "ai", "content": "I am fine"}]}
+
+
+def test_file_as_bug_requires_loaded_state(client):
+    r = client.post("/api/file_as_bug", json={"index": 0},
+                    headers={"X-Session-Id": "fb-empty"})
+    assert r.status_code == 400
+
+
+def test_file_as_bug_builds_title_and_body(client, tmp_path):
+    load(client, tmp_path, _bug_state())
+    r = client.post("/api/file_as_bug", json={"index": 1})
+    assert r.status_code == 200
+    body = r.json()
+    # Title carries the message index, role, token count and model.
+    assert "#1" in body["title"]
+    assert "human" in body["title"]
+    assert "gpt-4o" in body["title"]
+    # Body carries the message text plus token-count and context-fill stats.
+    assert "hello there how are you" in body["body"]
+    assert "Tokens in this message" in body["body"]
+    assert "Context fill at this point" in body["body"]
+
+
+def test_file_as_bug_index_out_of_range(client, tmp_path):
+    load(client, tmp_path, _bug_state())
+    r = client.post("/api/file_as_bug", json={"index": 99})
+    assert r.status_code == 404
+
+
+def test_file_as_bug_no_tracker_configured(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "LINEAR_WORKSPACE", "")
+    monkeypatch.setattr(main, "LINEAR_NEW_ISSUE_URL", "")
+    monkeypatch.setattr(main, "JIRA_SITE", "")
+    monkeypatch.setattr(main, "JIRA_NEW_ISSUE_URL", "")
+    load(client, tmp_path, _bug_state())
+    r = client.post("/api/file_as_bug", json={"index": 0})
+    body = r.json()
+    assert body["urls"] == {}
+    assert body["configured"] == {"linear": False, "jira": False}
+
+
+def test_file_as_bug_linear_and_jira_urls(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "LINEAR_WORKSPACE", "acme")
+    monkeypatch.setattr(main, "LINEAR_TEAM", "ENG")
+    monkeypatch.setattr(main, "LINEAR_NEW_ISSUE_URL", "")
+    monkeypatch.setattr(main, "JIRA_SITE", "acme")
+    monkeypatch.setattr(main, "JIRA_PROJECT_ID", "10001")
+    monkeypatch.setattr(main, "JIRA_ISSUETYPE_ID", "10004")
+    monkeypatch.setattr(main, "JIRA_NEW_ISSUE_URL", "")
+    load(client, tmp_path, _bug_state())
+    r = client.post("/api/file_as_bug", json={"index": 1})
+    body = r.json()
+    assert body["configured"] == {"linear": True, "jira": True}
+    lin = body["urls"]["linear"]
+    assert lin.startswith("https://linear.app/acme/team/ENG/new?")
+    assert "title=" in lin and "description=" in lin
+    jira = body["urls"]["jira"]
+    assert jira.startswith(
+        "https://acme.atlassian.net/secure/CreateIssueDetails!init.jspa?")
+    assert "pid=10001" in jira and "issuetype=10004" in jira
+    assert "summary=" in jira and "description=" in jira

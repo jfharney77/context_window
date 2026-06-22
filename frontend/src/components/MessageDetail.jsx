@@ -49,6 +49,94 @@ function CopyButton({ text }) {
   )
 }
 
+// "File as bug" — open a prefilled Linear/Jira ticket for this message.
+//
+// Asks the backend to build the ticket title + body (message text, token count,
+// and context fill at this point) and the deep links for whichever trackers are
+// configured server-side. Opening a link sends the user to the tracker's own
+// create-issue form prefilled — no API tokens, they review & submit themselves.
+// "Copy ticket text" always works, even with no tracker configured, so the body
+// can be pasted into any board.
+function FileAsBugButton({ index }) {
+  const [open, setOpen] = useState(false)
+  const [data, setData] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState(null)
+  const [copied, setCopied] = useState(false)
+
+  async function toggle() {
+    if (open) { setOpen(false); return }
+    setOpen(true)
+    if (data) return
+    setBusy(true)
+    setErr(null)
+    try {
+      const res = await fetch('/api/file_as_bug', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ index }),
+      })
+      const d = await res.json()
+      if (!res.ok) throw new Error(d.detail || res.statusText)
+      setData(d)
+    } catch (e) {
+      setErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function copyBody() {
+    if (!data) return
+    const ok = await copyText(`${data.title}\n\n${data.body}`)
+    setCopied(ok)
+    setTimeout(() => setCopied(false), 1500)
+  }
+
+  return (
+    <div className="filebug-wrap">
+      <button
+        type="button"
+        className={open ? 'filebug-btn on' : 'filebug-btn'}
+        onClick={toggle}
+        title="Open a prefilled Linear/Jira ticket for this message"
+      >
+        🐞 File as bug
+      </button>
+      {open && (
+        <div className="filebug-menu" role="menu">
+          {busy && <p className="filebug-note">Building ticket…</p>}
+          {err && <p className="filebug-err">⚠ {err}</p>}
+          {data && (
+            <>
+              {data.urls?.linear && (
+                <a className="filebug-item" role="menuitem" href={data.urls.linear}
+                   target="_blank" rel="noopener noreferrer">↗ Open in Linear</a>
+              )}
+              {data.urls?.jira && (
+                <a className="filebug-item" role="menuitem" href={data.urls.jira}
+                   target="_blank" rel="noopener noreferrer">↗ Open in Jira</a>
+              )}
+              <button type="button" className="filebug-item" role="menuitem"
+                      onClick={copyBody}>
+                {copied ? '✓ Copied ticket text' : '📋 Copy ticket text'}
+              </button>
+              {!data.configured?.linear && !data.configured?.jira && (
+                <p className="filebug-note">
+                  No tracker configured. Set <code>LINEAR_WORKSPACE</code>/
+                  <code>LINEAR_TEAM</code> or <code>JIRA_SITE</code>/
+                  <code>JIRA_PROJECT_ID</code> on the server for one-click deep
+                  links — meanwhile, copy the text into your board.
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 // In-place editor that re-tokenizes a message by changed span only.
 //
 // POSTs the edited text to `/api/retokenize`, which splices it against the
@@ -195,6 +283,7 @@ export default function MessageDetail({ selected, detail, showTokens, onToggleTo
               Tokens ({fmt(detail.token_list.length)})
             </button>
             <CopyButton text={detail.text} />
+            <FileAsBugButton index={selected.index} />
             {onRetokenized && (
               <button
                 type="button"

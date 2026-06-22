@@ -14,6 +14,7 @@ import os
 import re
 import tempfile
 import time
+import urllib.parse
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -46,6 +47,22 @@ GIST_TOKEN: str = os.environ.get("GIST_TOKEN", "") or os.environ.get("GITHUB_TOK
 NOTION_TOKEN: str = os.environ.get("NOTION_TOKEN", "") or os.environ.get("NOTION_API_KEY", "")
 NOTION_PARENT_PAGE_ID: str = os.environ.get("NOTION_PARENT_PAGE_ID", "")
 NOTION_VERSION: str = os.environ.get("NOTION_VERSION", "2022-06-28")
+# Linear / Jira "File as bug" integration. No tokens are needed: the feature
+# builds *prefilled issue-creation deep links* the browser opens, so the user
+# stays in their own authenticated session and reviews the ticket before
+# submitting. Config is just the coordinates needed to aim the link:
+#   Linear — LINEAR_WORKSPACE (url key, e.g. "acme") and LINEAR_TEAM (team key,
+#     e.g. "ENG"). A full LINEAR_NEW_ISSUE_URL template overrides both.
+#   Jira  — JIRA_SITE (e.g. "acme" -> acme.atlassian.net), JIRA_PROJECT_ID
+#     (numeric) and JIRA_ISSUETYPE_ID (numeric; defaults to a Bug type). A full
+#     JIRA_NEW_ISSUE_URL template overrides them.
+LINEAR_WORKSPACE: str = os.environ.get("LINEAR_WORKSPACE", "")
+LINEAR_TEAM: str = os.environ.get("LINEAR_TEAM", "")
+LINEAR_NEW_ISSUE_URL: str = os.environ.get("LINEAR_NEW_ISSUE_URL", "")
+JIRA_SITE: str = os.environ.get("JIRA_SITE", "")
+JIRA_PROJECT_ID: str = os.environ.get("JIRA_PROJECT_ID", "")
+JIRA_ISSUETYPE_ID: str = os.environ.get("JIRA_ISSUETYPE_ID", "10004")
+JIRA_NEW_ISSUE_URL: str = os.environ.get("JIRA_NEW_ISSUE_URL", "")
 RATE_LIMIT_DEFAULT: str = os.environ.get("RATE_LIMIT_DEFAULT", "60/minute")
 RATE_LIMIT_HEAVY: str = os.environ.get("RATE_LIMIT_HEAVY", "10/minute")
 MAX_CONTENT_SIZE: int = int(os.environ.get("MAX_CONTENT_SIZE", str(50 * 1024 * 1024)))
@@ -2821,6 +2838,144 @@ def export_markdown(req: ExportMarkdownRequest,
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     filename = f"context-{_slug(summary['model'])}-{stamp}.md"
     return {"markdown": md, "filename": filename}
+
+
+# ---------------------------------------------------------------------------
+# Linear / Jira "File as bug" — prefilled issue-creation deep links
+# ---------------------------------------------------------------------------
+
+def _bug_title(m: dict, summary: dict) -> str:
+    """Concise ticket summary line for one message."""
+    role = m.get("role") or m.get("category") or "message"
+    tool = f" {m['tool_name']}" if m.get("tool_name") else ""
+    return (f"Runaway context: message #{m['index']} ({role}{tool}) — "
+            f"{m['tokens']:,} tokens / {summary['model']}")
+
+
+def _bug_body(m: dict, summary: dict, max_chars: int | None) -> str:
+    """Markdown ticket body: the message text plus the token/fill stats that make
+    a context regression actionable on a sprint board."""
+    window = summary["context_window_tokens"]
+    start = m.get("start", 0)
+    fill_after = start + m["tokens"]
+    pct_after = round(100 * fill_after / window, 2) if window else 0
+    pct_msg = round(100 * m["tokens"] / window, 2) if window else 0
+    approx = " _(approximate)_" if summary["tokenizer_approximate"] else ""
+    est = " — token count estimated by the local tokenizer (not in the state file)" \
+        if m.get("estimated") else ""
+
+    lines = [
+        "**Context-window regression filed from the Context Visualizer.**",
+        "",
+        f"- **Message:** #{m['index']} · {m.get('role') or '—'}"
+        f" · {_MD_CATEGORY_LABELS.get(m['category'], m['category'])}"
+        + (f" · `{m['tool_name']}`" if m.get("tool_name") else ""),
+        f"- **Tokens in this message:** {m['tokens']:,} ({pct_msg}% of the window){est}",
+        f"- **Context fill at this point:** {fill_after:,} / {window:,} tokens "
+        f"({pct_after}% full after this message)",
+        f"- **Total used:** {summary['used_tokens']:,} / {window:,} "
+        f"({summary['pct_used']}%) across {summary['message_count']} messages",
+        f"- **Model:** {summary['model']}",
+        f"- **Tokenizer:** {summary['tokenizer']}{approx}",
+    ]
+    if summary.get("timestamp"):
+        lines.append(f"- **Source timestamp:** {summary['timestamp']}")
+    lines += ["", "### Message text", ""]
+
+    text = (m.get("text") or "").strip()
+    if not text:
+        lines.append("_(empty)_")
+    else:
+        body, was_trunc = _truncate(text, max_chars)
+        fence = _md_fence(body)
+        lines += [fence, body, fence]
+        if was_trunc:
+            lines += ["", f"_Truncated to {max_chars:,} characters._"]
+    return "\n".join(lines)
+
+
+def _linear_url(title: str, body: str) -> str | None:
+    """Prefilled Linear new-issue deep link, or None if Linear isn't configured.
+
+    Linear's new-issue route accepts ``title`` and ``description`` query params.
+    A full ``LINEAR_NEW_ISSUE_URL`` template (with its own path) overrides the
+    workspace/team-derived default.
+    """
+    qs = urllib.parse.urlencode({"title": title, "description": body})
+    if LINEAR_NEW_ISSUE_URL:
+        base = LINEAR_NEW_ISSUE_URL
+    elif LINEAR_WORKSPACE and LINEAR_TEAM:
+        base = f"https://linear.app/{LINEAR_WORKSPACE}/team/{LINEAR_TEAM}/new"
+    elif LINEAR_WORKSPACE:
+        base = f"https://linear.app/{LINEAR_WORKSPACE}/new"
+    else:
+        return None
+    sep = "&" if "?" in base else "?"
+    return f"{base}{sep}{qs}"
+
+
+def _jira_url(title: str, body: str) -> str | None:
+    """Prefilled Jira new-issue deep link, or None if Jira isn't configured.
+
+    Uses Jira's classic ``CreateIssueDetails!init.jspa`` prefill endpoint with
+    ``summary`` and ``description``; ``JIRA_NEW_ISSUE_URL`` overrides the base.
+    """
+    if JIRA_NEW_ISSUE_URL:
+        base = JIRA_NEW_ISSUE_URL
+        params = {"summary": title, "description": body}
+    elif JIRA_SITE and JIRA_PROJECT_ID:
+        base = (f"https://{JIRA_SITE}.atlassian.net/secure/"
+                "CreateIssueDetails!init.jspa")
+        params = {"pid": JIRA_PROJECT_ID, "issuetype": JIRA_ISSUETYPE_ID,
+                  "summary": title, "description": body}
+    else:
+        return None
+    qs = urllib.parse.urlencode(params)
+    sep = "&" if "?" in base else "?"
+    return f"{base}{sep}{qs}"
+
+
+class FileAsBugRequest(BaseModel):
+    """Options for the "File as bug" ticket builder.
+
+    ``index`` selects the message in the currently-loaded state.
+    ``max_chars`` truncates the quoted message text so the deep-link URL stays
+    within practical length limits; ``0``/``null`` quotes it verbatim.
+    """
+    index: int
+    max_chars: int | None = 4000
+
+
+@app.post("/api/file_as_bug")
+def file_as_bug(req: FileAsBugRequest,
+                session: "Session" = Depends(get_session),
+                _auth: None = Depends(_verify_api_key)):
+    """Build a prefilled Linear/Jira ticket for one message of the loaded state.
+
+    Returns the ticket ``title`` and ``body`` (markdown) plus ready-to-open deep
+    links for whichever trackers are configured (server-side env), so a runaway-
+    context regression can be logged on a sprint board in one click. No tracker
+    API tokens are involved — the links open the tracker's own create-issue form
+    prefilled, and the user submits it in their authenticated session.
+    """
+    if not session.messages:
+        raise HTTPException(400, "No state loaded")
+    summary, full_messages, _ = _build_summary(session.state)
+    if req.index < 0 or req.index >= len(full_messages):
+        raise HTTPException(404, f"No message at index {req.index}")
+    m = full_messages[req.index]
+    max_chars = req.max_chars or None  # 0 -> verbatim
+
+    title = _bug_title(m, summary)
+    body = _bug_body(m, summary, max_chars)
+    urls = {"linear": _linear_url(title, body), "jira": _jira_url(title, body)}
+    return {
+        "title": title,
+        "body": body,
+        "urls": {k: v for k, v in urls.items() if v},
+        "configured": {"linear": urls["linear"] is not None,
+                       "jira": urls["jira"] is not None},
+    }
 
 
 # ---------------------------------------------------------------------------

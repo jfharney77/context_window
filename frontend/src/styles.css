@@ -797,6 +797,64 @@ h2 {
   border-color: #1f6feb;
 }
 
+/* "File as bug" — button + the popover of tracker deep links. */
+.filebug-wrap {
+  position: relative;
+}
+.filebug-btn {
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+}
+.filebug-btn:hover,
+.filebug-btn.on {
+  border-color: #1f6feb;
+}
+.filebug-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 230px;
+  max-width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+.filebug-item {
+  display: block;
+  text-align: left;
+  padding: 6px 10px;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  font: inherit;
+}
+.filebug-item:hover {
+  border-color: #1f6feb;
+}
+.filebug-note {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted, #8b949e);
+  line-height: 1.5;
+}
+.filebug-note code {
+  font-size: 11px;
+}
+.filebug-err {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: #f85149;
+}
+
 /* Partial-retokenization editor: edit a message in place and re-encode only the
    changed span (POST /api/retokenize). */
 .retok {

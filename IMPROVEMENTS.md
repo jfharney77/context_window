@@ -2,6 +2,87 @@
 
 ---
 
+## [Integration] Linear / Jira ticket export ("File as bug")
+
+### Summary
+
+The message drill-down now has a **🐞 File as bug** button that opens a
+*prefilled* Linear or Jira issue-creation form for the selected message —
+useful for logging a runaway-context regression straight onto a sprint board.
+The ticket is pre-populated with the message text, its token count, and the
+**context fill at that point** (cumulative tokens / window % reached after this
+message), so the regression is actionable without re-deriving the numbers.
+
+No tracker API tokens are involved: the feature builds *deep links* that open
+the tracker's own create-issue form in a new tab, where the user reviews and
+submits in their own authenticated session.
+
+### Backend (`backend/main.py`)
+
+- **`POST /api/file_as_bug`** (`{index, max_chars?}`) operates on the
+  currently-loaded state. It rebuilds the summary via `_build_summary` (single
+  source of truth, same as the markdown export), then returns:
+  - `title` — `Runaway context: message #<i> (<role>) — <N> tokens / <model>`
+  - `body` — markdown carrying the message metadata, **tokens in this message
+    (% of window)**, **context fill at this point** (`start+tokens` / window
+    and the % full reached), total used / %, model, tokenizer (approx flag),
+    timestamp, and the message text in a backtick-safe fence (`_md_fence`,
+    truncated to `max_chars`, default 4000, `0`/`null` = verbatim).
+  - `urls` — `{linear?, jira?}` prefilled deep links for whichever trackers are
+    configured; `configured` — `{linear: bool, jira: bool}`.
+  - 400 when no state is loaded, 404 for an out-of-range index (mirrors the
+    other analysis endpoints' contracts).
+- **Config (server-side env, no secrets reach the browser):**
+  - Linear — `LINEAR_WORKSPACE` (url key) + `LINEAR_TEAM` (team key), or a full
+    `LINEAR_NEW_ISSUE_URL` template override. URL carries `title` +
+    `description` query params.
+  - Jira — `JIRA_SITE` (→ `<site>.atlassian.net`) + `JIRA_PROJECT_ID` (numeric)
+    + `JIRA_ISSUETYPE_ID` (numeric, default Bug `10004`), or a full
+    `JIRA_NEW_ISSUE_URL` override. Uses Jira's classic
+    `CreateIssueDetails!init.jspa` prefill endpoint (`summary` + `description`).
+  - Helpers `_linear_url` / `_jira_url` return `None` when their tracker isn't
+    configured; all params are `urllib.parse.urlencode`d.
+
+### Frontend (`frontend/src/components/MessageDetail.jsx`, `styles.css`)
+
+- New `FileAsBugButton` in the Text/Tokens toggle row (next to **Copy text**).
+  Clicking it fetches `/api/file_as_bug` for the selected message and opens a
+  small popover with **↗ Open in Linear** / **↗ Open in Jira** (only for
+  configured trackers) and an always-available **📋 Copy ticket text** (title +
+  body) so the ticket can be pasted into any board even with nothing configured.
+- When no tracker is configured, the popover explains which env vars to set.
+- CSS (`.filebug-*`) follows the existing GitHub-dark surface/border palette.
+
+### Tests (`backend/test_main.py`)
+
+Five tests: no-state 400, title/body content (index, role, model, token-count
+and context-fill stats, message text), out-of-range 404, no-tracker-configured
+(empty `urls`, both `configured` false), and the Linear+Jira URL shapes with
+config monkeypatched in (workspace/team path, Jira `pid`/`issuetype`, encoded
+`summary`/`description`).
+
+### Verification note
+
+Python/pytest execution is blocked in this environment (same limitation noted
+in earlier entries), so the new tests were authored against the existing
+contract but not auto-run here. Run `cd backend && .venv/bin/python -m pytest -q`
+to confirm green. The change is additive — no existing endpoint or behavior was
+modified.
+
+### What remains / known limits
+
+- Deep links are best-effort per tracker URL scheme: Jira uses the classic
+  `CreateIssueDetails` prefill (needs numeric project/issuetype ids); Linear
+  uses the `title`/`description` query params on the team's `/new` route. Sites
+  with non-standard routing can point the `*_NEW_ISSUE_URL` overrides anywhere.
+- Very long messages can push a GET URL past browser/tracker length limits;
+  `max_chars` (4000) keeps the deep link practical — copy the full ticket text
+  for the verbatim message.
+- Available on the Analyzer drill-down (the loaded singleton state); the Diff
+  and Models tabs don't file bugs.
+
+---
+
 ## [UX] Pinned comparison baseline
 
 ### Summary
