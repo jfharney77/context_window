@@ -22,6 +22,7 @@ import RangeCompare from './components/RangeCompare'
 import TokenDensityHeatmap from './components/TokenDensityHeatmap'
 import ExportImage from './components/ExportImage'
 import BookmarkPanel from './components/BookmarkPanel'
+import AnnotationPanel from './components/AnnotationPanel'
 
 const RECENTS_KEY = 'cv_recent_paths'
 const RECENTS_MAX = 8
@@ -1132,6 +1133,16 @@ export default function App() {
                 onSelect={select}
                 roleTheme={roleTheme}
                 annotations={annotations}
+                onAnnotate={(idx) => {
+                  setEditingAnnotation(idx)
+                  setAnnotationDraft(annotations[idx] || '')
+                }}
+              />
+
+              <AnnotationPanel
+                messages={state.messages}
+                annotations={annotations}
+                onSelect={select}
                 onAnnotate={(idx) => {
                   setEditingAnnotation(idx)
                   setAnnotationDraft(annotations[idx] || '')

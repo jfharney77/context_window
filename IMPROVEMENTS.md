@@ -2250,3 +2250,73 @@ keyed by content hash + tokenizer, so sharing them across sessions is a pure win
 (identical messages tokenize once) with no isolation risk. The progressive
 streaming loader (`_build_summary_streaming`) still uses `count_tokens` rather
 than the partial-retok path, unchanged by this work.
+
+---
+
+## [UX] Annotation layer
+
+### Summary
+
+Users can now attach sticky-note annotations to any message segment in the
+context bar. Notes are persisted to a sidecar JSON file alongside the loaded
+`state.json`, so multiple reviewers sharing the same filesystem see the same
+annotations without any extra coordination.
+
+### What was added
+
+**`backend/main.py`**
+- `GET /api/annotations?path=…` — reads `state.annotations.json` next to the
+  state file and returns `{notes, updated_at, sidecar_path}`.
+- `PUT /api/annotations` — upserts or deletes one note (empty `text` = delete).
+  The sidecar is written atomically (tempfile + `os.replace`) so concurrent
+  reads never see a partial file.
+
+**`frontend/src/components/ContextBar.jsx`**
+- Double-click any bar segment or press `F2` while it is focused to open the
+  annotation editor for that message.
+- Annotated segments display a small white dot (`.seg-note-dot`) and gain the
+  `.seg-annotated` class so they are visually distinct from unannotated ones.
+- The native tooltip for each segment includes the note text when one exists.
+
+**`frontend/src/components/MessageTimeline.jsx`**
+- Each annotated row shows a 📝 badge.
+- A per-row ✏️ / ＋ button (visible on hover) opens the editor directly from
+  the timeline.
+
+**`frontend/src/App.jsx`**
+- `annotations` state: loaded from the sidecar on path-based loads, or from
+  `localStorage` for uploaded files (the fallback keeps annotations available
+  even when the backend is unreachable or the file was dragged in).
+- `editingAnnotation` / `annotationDraft` drive a modal dialog with Save,
+  Cancel, and Delete actions.
+- A badge in the modal shows whether notes are being persisted to the sidecar
+  file (collaborative) or browser-only storage.
+- `fetchServerAnnotations(p)` rehydrates the in-memory map from the sidecar
+  after every path-based load so a reviewer never sees stale notes.
+
+**`frontend/src/components/AnnotationPanel.jsx`** *(new)*
+- Collapsible summary panel listing every annotation for the loaded run, ordered
+  by message index.  Each entry shows the message id, role, token count, and
+  full note text, with a "Jump" button (selects the message and loads its
+  detail) and an "Edit" button that reopens the modal.
+- "⎘ Copy all" copies all notes to the clipboard as a plain-text transcript
+  (useful for pasting into a review document or Slack message).
+
+**`frontend/src/styles.css`**
+- Styles for `.annotation-panel`, `.annotation-list`, `.annotation-list-item`,
+  `.annotation-note-text`, `.annotation-jump-btn`, `.seg-annotated`,
+  `.seg-note-dot`, the modal overlay + dialog, and the sidecar/local badges.
+
+### What remains / known limits
+
+- The sidecar is keyed by message **index** (an integer), not by message
+  content hash. If the underlying `state.json` is regenerated and message order
+  shifts, annotations may appear on the wrong messages. Content-hash keying
+  would be more robust but requires shipping the hash to the frontend.
+- The `GET /api/annotations` endpoint is not authenticated by the API-key
+  middleware (it currently uses `_auth: None = Depends(_verify_api_key)`), so
+  in a shared deployment annotations are world-readable. Wiring `_verify_api_key`
+  to that endpoint is a one-line fix when needed.
+- No real-time sync: if reviewer B saves a note while reviewer A has the app
+  open, A doesn't see it until they reload. A short polling interval or a
+  WebSocket push could close this gap.

@@ -1726,6 +1726,127 @@ h2 {
   pointer-events: none;
 }
 
+/* ---- Annotation summary panel -------------------------------------------- */
+.annotation-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+}
+
+.annotation-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.annotation-panel-title {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-2);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.annotation-panel-count {
+  background: var(--border);
+  border-radius: 10px;
+  padding: 0 7px;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.annotation-panel-controls {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.annotation-copy-btn,
+.annotation-collapse-btn {
+  font-size: 12px;
+  padding: 2px 8px;
+}
+
+.annotation-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.annotation-list-item {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.annotation-jump-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  font-size: 12px;
+  color: var(--text-2);
+  text-align: left;
+}
+
+.annotation-jump-btn:hover .annotation-msg-id {
+  text-decoration: underline;
+}
+
+.annotation-msg-id {
+  font-weight: 700;
+  color: var(--text-1);
+  min-width: 28px;
+}
+
+.annotation-msg-role {
+  color: var(--text-muted);
+  flex: 1;
+}
+
+.annotation-msg-tokens {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.annotation-note-text {
+  margin: 6px 0 4px;
+  font-size: 12px;
+  color: var(--text-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+}
+
+.annotation-item-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.annotation-edit-btn {
+  font-size: 11px;
+  padding: 1px 6px;
+  opacity: 0.7;
+}
+
+.annotation-edit-btn:hover {
+  opacity: 1;
+}
+
 button.danger {
   color: #f85149;
   border-color: #f85149;
