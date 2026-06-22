@@ -2,6 +2,25 @@
 
 ---
 
+## [UX] Pinned comparison baseline
+
+### Summary
+
+Users can now pin any loaded state as a "baseline" and then load a second state; every message row in the timeline shows a ±diff chip indicating whether that message grew or shrank vs the pinned reference. A total diff badge also appears inline with the "Used" stat in the meta section.
+
+### Implementation
+
+- **`App.jsx`** — added `baseline` state `{ model, used_tokens, messages: {[index]: tokens} }`. `pinBaseline()` snapshots the current state's per-message token map. A "📌 Pin as baseline" button appears in the meta section when no baseline is active; when one is pinned it is replaced by a banner showing the baseline model/tokens plus a "Clear" button. The "Used" stat inline shows `+N (±%)` or `-N (±%)` vs the pinned total.
+- **`MessageTimeline.jsx`** — accepts a `baseline` prop (the per-message token map). `renderRow` emits a `.baseline-diff-chip` span (`.pos` red/orange for regressions, `.neg` green for savings, `.zero` muted for unchanged) after the existing token count. The chip's `title` shows the raw before/after counts.
+- **`styles.css`** — added `.baseline-diff-chip`, `.baseline-total-diff`, `.baseline-banner` classes with dark/light theme variants matching the existing palette conventions.
+
+### Remaining / future work
+
+- The baseline is session-only (in-memory React state); adding persist-to-localStorage would let it survive a page refresh.
+- The ContextBar block widths do not reflect the baseline — adding "before" ghost segments would give a visual size comparison directly on the proportional bar.
+
+---
+
 ## [Docs] Tooltip legend for message-kind colors
 
 ### Summary

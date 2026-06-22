@@ -2629,6 +2629,122 @@ button.primary:hover {
   color: #f85149;
 }
 
+/* ---- Baseline comparison diff chip (per-message ±N vs pinned baseline) --- */
+.baseline-diff-chip {
+  display: inline-block;
+  font-size: 10px;
+  font-family: monospace;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+
+.baseline-diff-chip.pos {
+  background: #2d1300;
+  color: #f0883e;
+  border-color: #5a3c1f;
+}
+
+.baseline-diff-chip.neg {
+  background: #0d2818;
+  color: #3fb950;
+  border-color: #1f4d2a;
+}
+
+.baseline-diff-chip.zero {
+  background: var(--surface-3);
+  color: var(--text-faint);
+  border-color: var(--border);
+}
+
+:root[data-theme='light'] .baseline-diff-chip.pos {
+  background: #fff3e0;
+  color: #b45309;
+  border-color: #d97706;
+}
+
+:root[data-theme='light'] .baseline-diff-chip.neg {
+  background: #dafbe1;
+  color: #1a7f37;
+  border-color: #2da44e;
+}
+
+/* ---- Baseline total diff badge in meta row -------------------------------- */
+.baseline-total-diff {
+  display: inline-block;
+  font-size: 11px;
+  font-family: monospace;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 4px;
+  margin-left: 6px;
+  border: 1px solid transparent;
+}
+
+.baseline-total-diff.pos {
+  background: #2d1300;
+  color: #f0883e;
+  border-color: #5a3c1f;
+}
+
+.baseline-total-diff.neg {
+  background: #0d2818;
+  color: #3fb950;
+  border-color: #1f4d2a;
+}
+
+.baseline-total-diff.zero {
+  background: var(--surface-3);
+  color: var(--text-faint);
+  border-color: var(--border);
+}
+
+:root[data-theme='light'] .baseline-total-diff.pos {
+  background: #fff3e0;
+  color: #b45309;
+  border-color: #d97706;
+}
+
+:root[data-theme='light'] .baseline-total-diff.neg {
+  background: #dafbe1;
+  color: #1a7f37;
+  border-color: #2da44e;
+}
+
+/* ---- Baseline active banner in the meta section -------------------------- */
+.baseline-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface-3);
+  border: 1px solid #58a6ff;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.baseline-banner-label {
+  color: #58a6ff;
+  font-weight: 500;
+}
+
+.baseline-clear-btn {
+  font-size: 11px;
+  padding: 1px 8px;
+  opacity: 0.8;
+}
+
+:root[data-theme='light'] .baseline-banner {
+  border-color: #0969da;
+  background: #ddf4ff;
+}
+
+:root[data-theme='light'] .baseline-banner-label {
+  color: #0969da;
+}
+
 /* ---- Role theme picker --------------------------------------------------- */
 .theme-picker {
   position: relative;

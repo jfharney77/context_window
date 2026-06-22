@@ -177,6 +177,9 @@ export default function App() {
   const [tab, setTab] = useState('analyzer') // 'analyzer' | 'live' | 'diff' | 'branches' | 'models'
   const [siblingRuns, setSiblingRuns] = useState(null) // null = not loaded yet
   const [siblingLoading, setSiblingLoading] = useState(false)
+  // Baseline pinning: capture any loaded state as a reference, then all
+  // per-message token counts in the timeline show ±diff vs that snapshot.
+  const [baseline, setBaseline] = useState(null) // {model, used_tokens, messages: {[idx]: tokens}}
   // Token budget alarm
   const [alarmPct, setAlarmPct] = useState(80)
   const [alarmFired, setAlarmFired] = useState(false)
@@ -835,6 +838,15 @@ export default function App() {
     saveBookmarks(new Set())
   }
 
+  function pinBaseline() {
+    if (!state) return
+    const tokenMap = {}
+    for (const m of state.messages) tokenMap[m.index] = m.tokens
+    setBaseline({ model: state.model, used_tokens: state.used_tokens, messages: tokenMap })
+  }
+
+  function clearBaseline() { setBaseline(null) }
+
   const displayState = replayActive && replayState ? replayState : state
 
   const displayMessages = useMemo(() => {
@@ -1095,6 +1107,16 @@ export default function App() {
                   <span className={`pct-used sev-${pctSeverity(state.pct_used)}`}>
                     ({state.pct_used}%)
                   </span>
+                  {baseline && (() => {
+                    const diff = state.used_tokens - baseline.used_tokens
+                    const pctDiff = baseline.used_tokens ? (diff / baseline.used_tokens * 100).toFixed(1) : null
+                    return (
+                      <span className={`baseline-total-diff ${diff > 0 ? 'pos' : diff < 0 ? 'neg' : 'zero'}`}
+                            title={`vs baseline (${baseline.model}, ${fmt(baseline.used_tokens)} tok)`}>
+                        {diff > 0 ? '+' : ''}{fmt(diff)}{pctDiff ? ` (${diff > 0 ? '+' : ''}${pctDiff}%)` : ''}
+                      </span>
+                    )
+                  })()}
                 </div>
                 <div>
                   <span className="k">Free</span> {fmt(state.free_tokens)}
@@ -1110,6 +1132,30 @@ export default function App() {
                   <div>
                     <span className="k">Tools</span> {state.tools.join(', ')}
                   </div>
+                )}
+                {baseline ? (
+                  <div className="baseline-banner" role="status">
+                    <span className="baseline-banner-label">
+                      📌 Baseline: {baseline.model} — {fmt(baseline.used_tokens)} tok
+                    </span>
+                    <button
+                      type="button"
+                      className="ghost baseline-clear-btn"
+                      onClick={clearBaseline}
+                      title="Remove the pinned baseline"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="ghost export-btn"
+                    onClick={pinBaseline}
+                    title="Pin this state as a baseline — reload a different state to compare ±token counts per message"
+                  >
+                    📌 Pin as baseline
+                  </button>
                 )}
                 <button
                   type="button"
@@ -1385,6 +1431,7 @@ export default function App() {
                 replayStep={replayActive ? replayStep : null}
                 bookmarks={bookmarks}
                 onBookmark={toggleBookmark}
+                baseline={baseline?.messages ?? null}
               />
 
               {editingAnnotation !== null && (

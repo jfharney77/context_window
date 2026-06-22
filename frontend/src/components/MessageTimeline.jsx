@@ -35,7 +35,7 @@ function heatColor(fraction) {
   return `rgba(${r},${g},${b},${(0.08 + f * 0.30).toFixed(2)})`
 }
 
-export default function MessageTimeline({ messages, selected, onSelect, annotations = {}, onAnnotate, roleTheme, replayStep = null, bookmarks = new Set(), onBookmark }) {
+export default function MessageTimeline({ messages, selected, onSelect, annotations = {}, onAnnotate, roleTheme, replayStep = null, bookmarks = new Set(), onBookmark, baseline = null }) {
   const replayRowRef = useRef(null)
 
   useEffect(() => {
@@ -218,6 +218,16 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
           {m.tool_calls?.length ? ` → ${m.tool_calls.map((t) => t.name).join(', ')}` : ''}
         </span>
         <span className="row-tokens">{fmt(m.tokens)} tok</span>
+        {baseline !== null && baseline[m.index] !== undefined && (() => {
+          const diff = m.tokens - baseline[m.index]
+          if (diff === 0) return <span className="baseline-diff-chip zero" title="No change vs baseline">±0</span>
+          const cls = diff > 0 ? 'pos' : 'neg'
+          return (
+            <span className={`baseline-diff-chip ${cls}`} title={`${diff > 0 ? '+' : ''}${diff} vs baseline (${fmt(baseline[m.index])} tok)`}>
+              {diff > 0 ? '+' : ''}{fmt(diff)}
+            </span>
+          )
+        })()}
         <DeltaChip tokens={m.delta ?? m.tokens} />
         <span className="row-preview">{m.preview}</span>
         {annotations[m.index] && (
