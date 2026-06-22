@@ -63,11 +63,6 @@ function saveTheme(t) {
 const APPEARANCE_KEY = 'cv_appearance'
 const APPEARANCE_CYCLE = ['dark', 'night', 'light']
 
-function nextAppearance(current) {
-  const i = APPEARANCE_CYCLE.indexOf(current)
-  return APPEARANCE_CYCLE[(i + 1) % APPEARANCE_CYCLE.length]
-}
-
 function loadAppearance() {
   try {
     const v = localStorage.getItem(APPEARANCE_KEY)
@@ -82,11 +77,12 @@ function loadAppearance() {
   }
 }
 
-const APPEARANCE_LABEL = { dark: '🌙 Night mode', night: '☀ Light', light: '◑ Dark' }
+const APPEARANCE_ICON  = { dark: '🌑', night: '🌙', light: '☀' }
+const APPEARANCE_NAME  = { dark: 'Dark', night: 'Night', light: 'Light' }
 const APPEARANCE_TITLE = {
-  dark: 'Switch to extra-dim Night mode (late-night viewing)',
-  night: 'Switch to Light mode',
-  light: 'Switch to Dark mode',
+  dark:  'Dark mode — GitHub-dark palette',
+  night: 'Night mode — extra-dim, warm-tinted for late-night viewing',
+  light: 'Light mode — GitHub-light for daytime use',
 }
 
 // Price per 1 000 input tokens (USD). First substring match wins.
@@ -736,15 +732,20 @@ export default function App() {
           <h1>Context Visualizer</h1>
           <p className="sub">Agent Context (LangGraph + Ollama) — load a state.json exported by cv_export.py</p>
         </div>
-        <button
-          type="button"
-          className="theme-toggle"
-          onClick={() => setAppearance(nextAppearance)}
-          title={APPEARANCE_TITLE[appearance]}
-          aria-label={APPEARANCE_TITLE[appearance]}
-        >
-          {APPEARANCE_LABEL[appearance]}
-        </button>
+        <div className="theme-switcher" role="group" aria-label="Color theme">
+          {APPEARANCE_CYCLE.map((t) => (
+            <button
+              key={t}
+              type="button"
+              className={`theme-switcher-btn${appearance === t ? ' active' : ''}`}
+              onClick={() => setAppearance(t)}
+              title={APPEARANCE_TITLE[t]}
+              aria-pressed={appearance === t}
+            >
+              {APPEARANCE_ICON[t]} {APPEARANCE_NAME[t]}
+            </button>
+          ))}
+        </div>
       </header>
 
       <nav className="tabs" role="tablist" aria-label="Main sections">

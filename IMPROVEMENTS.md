@@ -2431,3 +2431,53 @@ can dominate the window while the message count looks reassuringly small.
   It does not attempt to flag *which* estimates are likely most wrong (e.g. dense
   tool output under an approximate tokenizer) — that would need per-message
   confidence, not just a present/absent signal.
+
+---
+
+## [UX] Dark mode theme — discoverable 3-way theme switcher + night-mode polish
+
+### Summary
+
+The project already had three themes (`dark`, `night`, `light`) wired up and working,
+but a single cycling button in the header made the extra **Night mode** almost
+impossible to discover: users who wanted the extra-dim late-night palette had to
+click "Night mode" from dark, not realising there was a third option beyond dark
+and light.
+
+This change replaces the cycling button with a **3-segment button group** so all
+three modes are immediately visible, and polishes the night-mode rendering of a
+few elements that still used hardcoded dark-only colours.
+
+### What changed
+
+**`frontend/src/App.jsx`**
+- Removed `nextAppearance` (cycling helper, no longer needed).
+- Replaced `APPEARANCE_LABEL` / the old label convention with `APPEARANCE_ICON`
+  (`🌑 / 🌙 / ☀`) and `APPEARANCE_NAME` (`Dark / Night / Light`).
+- Updated `APPEARANCE_TITLE` to read as descriptions of each mode rather than
+  "switch TO" instructions.
+- Replaced the single `<button className="theme-toggle">` with a `<div
+  className="theme-switcher">` containing one `<button>` per mode. The active
+  mode gets `aria-pressed="true"` and a `.active` CSS class so its selection is
+  immediately clear.
+
+**`frontend/src/styles.css`**
+- Replaced `.theme-toggle` with `.theme-switcher` / `.theme-switcher-btn`
+  styles: a grouped pill with a right-border divider between segments.
+  The active segment gets a subtle tint — warm amber in night mode, light-blue
+  in light mode — so the selected theme reads without relying on colour alone.
+- Legend tooltip pseudo-elements (`::after` / `::before`) had their background
+  hardcoded to `#1e293b` / `#e2e8f0` — replaced with `var(--surface-2)` /
+  `var(--text)` / `var(--border)` so tooltips now match whichever theme is active.
+- `dropzone-over` background was hardcoded to `#11231a` (harsh on night mode) —
+  replaced with `var(--accent-bg)` which is already correctly themed across all
+  three palettes.
+
+### What remains / known limits
+
+- The night-mode palette (amber-shifted text, near-black backgrounds) was already
+  fully implemented; no colour changes were made to the palette itself.
+- The segment switcher adds ~30 px of width to the header on narrow viewports;
+  the `flex-shrink: 0` keeps it from squashing, so on very small screens it may
+  overlap the title. A responsive collapse (icon-only on < 480 px) would be a
+  follow-up.
