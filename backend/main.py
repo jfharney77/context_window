@@ -893,6 +893,7 @@ def _build_summary(raw, snapshots: "dict | None" = None) -> tuple[dict, list[dic
             "delta": n,  # tokens this message adds (for delta chip in UI)
             "preview": text[:200],
             "char_count": len(text),
+            "created_at": msg.get("created_at"),
         }
         running += n
         # Carry the token ids (when we have them) on the full entry so the
@@ -1011,6 +1012,7 @@ def _build_summary_streaming(raw, session: "Session"):
             "start": running,
             "preview": text[:200],
             "char_count": len(text),
+            "created_at": msg.get("created_at"),
         }
         running += n
         full_messages.append({**entry, "text": text})

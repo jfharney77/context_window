@@ -2,6 +2,37 @@
 
 ---
 
+## [Polish] Timestamp-aware timeline
+
+### Summary
+
+When messages carry a `created_at` ISO timestamp field, a new **Timestamp timeline** panel appears between Token Velocity and the Timeline Scrubber. It shows two synchronized tracks on a real-time (wall-clock) x-axis:
+
+- **Top track:** cumulative token growth as a blue area/line with per-message role-coloured dots. The x-position of each dot is proportional to real elapsed time, so a burst of rapid turns appears compressed while a slow Ollama inference call creates a visible gap.
+- **Bottom track:** per-turn duration bars coloured green (< 3 s), amber (3–10 s), or red (> 10 s), making slow responses immediately apparent even in a dense trace.
+
+Hovering any dot or bar shows a tooltip with the message index, role, clock time, token count, cumulative tokens, and the duration since the previous message.
+
+The panel is silently absent when fewer than two messages carry timestamps — no noise for transcripts that don't include timing data.
+
+### Backend (`backend/main.py`)
+
+`_build_summary` and `_build_summary_streaming` both now pass `created_at` through from the raw message into the per-message summary entry (one-line addition in each path). No schema validation change needed — it is passed through as-is and may be `null`.
+
+### Frontend
+
+- **`TimestampTimeline.jsx`** — new self-contained component; renders nothing when timestamp data is absent.
+- **`App.jsx`** — imports and renders `<TimestampTimeline>` after `<TokenVelocity>`.
+- **`styles.css`** — `.ts-section`, `.ts-wrap`, `.ts-svg`, `.ts-tooltip`, `.ts-legend`, `.ts-xaxis`, `.ts-tick`, `.ts-track-labels`.
+
+### Data format
+
+`created_at` should be an ISO 8601 string (`"2026-06-12T10:30:04"` or with timezone). The `cv_export.py` exporter can be extended to write this field; the sample `state.json` has been updated with representative timestamps demonstrating the slow-Ollama pattern (the `summarize_findings` and `draft_report` tool results show red bars).
+
+**Remaining / future work:** the x-axis could zoom into a selected time range; duration bars currently show the interval to the *previous* message regardless of role (an explicit `inference_duration_ms` field from Ollama would be more accurate). Timezone-naive strings are treated as local time by `new Date()` — a future pass could normalise to UTC.
+
+---
+
 ## [Integration] Linear / Jira ticket export ("File as bug")
 
 ### Summary

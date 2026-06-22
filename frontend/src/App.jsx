@@ -12,6 +12,7 @@ import BranchCompare from './components/BranchCompare'
 import ModelCompare from './components/ModelCompare'
 import TrimToFit from './components/TrimToFit'
 import TokenVelocity from './components/TokenVelocity'
+import TimestampTimeline from './components/TimestampTimeline'
 import TimelineScrubber from './components/TimelineScrubber'
 import RoleThemePicker from './components/RoleThemePicker'
 import ReplayControls from './components/ReplayControls'
@@ -1386,6 +1387,13 @@ export default function App() {
                 windowTokens={window_}
                 replayStep={replayActive ? replayStep : null}
                 allMessages={replayActive ? state.messages : null}
+              />
+
+              <TimestampTimeline
+                messages={displayState.messages}
+                selected={selected}
+                onSelect={select}
+                roleTheme={roleTheme}
               />
 
               <TimelineScrubber
