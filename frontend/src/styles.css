@@ -1090,6 +1090,23 @@ h2 {
   cursor: pointer;
 }
 
+.timeline-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.timeline-presets .preset-select {
+  min-width: 160px;
+}
+
+.timeline-presets .ghost:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .filter-count {
   font-size: 13px;
   font-weight: 400;

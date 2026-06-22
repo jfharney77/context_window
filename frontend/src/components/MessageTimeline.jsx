@@ -4,6 +4,23 @@ import { CATEGORY_META, fmt } from '../shared'
 // Vertical list of every message with search + filter controls at the top.
 const DELTA_THRESHOLDS = { low: 500, mid: 2000 }
 
+// Named filter combinations the user can save and recall across sessions.
+const PRESETS_KEY = 'cv_filter_presets'
+
+function loadPresets() {
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY)
+    const arr = raw ? JSON.parse(raw) : []
+    return Array.isArray(arr) ? arr : []
+  } catch {
+    return []
+  }
+}
+
+function savePresets(arr) {
+  try { localStorage.setItem(PRESETS_KEY, JSON.stringify(arr)) } catch {}
+}
+
 function DeltaChip({ tokens }) {
   const cls = tokens >= DELTA_THRESHOLDS.mid ? 'delta-red'
     : tokens >= DELTA_THRESHOLDS.low ? 'delta-amber' : 'delta-green'
@@ -132,6 +149,54 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
     setMaxTok('')
   }
 
+  // Saved filter presets: name + the four filter fields, persisted to
+  // localStorage so a frequently-used view can be recalled in one click.
+  const [presets, setPresets] = useState(loadPresets)
+
+  const persistPresets = useCallback((next) => {
+    setPresets(next)
+    savePresets(next)
+  }, [])
+
+  function saveCurrentPreset() {
+    const name = window.prompt('Name this filter view:')?.trim()
+    if (!name) return
+    const filter = { query, roleFilter, minTok: String(minTok), maxTok: String(maxTok) }
+    // Overwrite any existing preset with the same name rather than duplicating.
+    const next = [...presets.filter((p) => p.name !== name), { name, filter }]
+      .sort((a, b) => a.name.localeCompare(b.name))
+    persistPresets(next)
+  }
+
+  function applyPreset(name) {
+    const preset = presets.find((p) => p.name === name)
+    if (!preset) return
+    const f = preset.filter || {}
+    setQuery(f.query ?? '')
+    setRoleFilter(f.roleFilter ?? 'all')
+    setMinTok(f.minTok ?? '')
+    setMaxTok(f.maxTok ?? '')
+  }
+
+  function deletePreset(name) {
+    if (!window.confirm(`Delete saved view "${name}"?`)) return
+    persistPresets(presets.filter((p) => p.name !== name))
+  }
+
+  // Which saved preset (if any) matches the current filter state, so the
+  // dropdown reflects the active view and the delete button knows its target.
+  const activePresetName = useMemo(() => {
+    const cur = { query, roleFilter, minTok: String(minTok), maxTok: String(maxTok) }
+    const match = presets.find((p) => {
+      const f = p.filter || {}
+      return (f.query ?? '') === cur.query
+        && (f.roleFilter ?? 'all') === cur.roleFilter
+        && String(f.minTok ?? '') === cur.minTok
+        && String(f.maxTok ?? '') === cur.maxTok
+    })
+    return match?.name ?? ''
+  }, [presets, query, roleFilter, minTok, maxTok])
+
   // Shared renderer for one message row so plain rows, tool bursts and
   // tool-call groups stay visually identical.
   function renderRow(m, { child = false } = {}) {
@@ -230,6 +295,40 @@ export default function MessageTimeline({ messages, selected, onSelect, annotati
         {active && (
           <button type="button" className="ghost" onClick={clearFilters}>
             Clear
+          </button>
+        )}
+      </div>
+
+      <div className="timeline-presets">
+        <select
+          className="filter-select preset-select"
+          value={activePresetName}
+          onChange={(e) => { if (e.target.value) applyPreset(e.target.value) }}
+        >
+          <option value="">
+            {presets.length ? 'Saved views…' : 'No saved views'}
+          </option>
+          {presets.map((p) => (
+            <option key={p.name} value={p.name}>{p.name}</option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="ghost"
+          onClick={saveCurrentPreset}
+          disabled={!active}
+          title={active ? 'Save the current filters as a named view' : 'Set some filters first'}
+        >
+          💾 Save view
+        </button>
+        {activePresetName && (
+          <button
+            type="button"
+            className="ghost"
+            onClick={() => deletePreset(activePresetName)}
+            title={`Delete saved view "${activePresetName}"`}
+          >
+            🗑 Delete
           </button>
         )}
       </div>

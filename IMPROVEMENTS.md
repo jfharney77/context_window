@@ -2858,3 +2858,37 @@ export NOTION_PARENT_PAGE_ID=<the shared page id>
 **Not run here:** python/pytest is sandbox-blocked in this environment, so the
 new backend tests were authored to the existing TestClient conventions but not
 executed. Run `cd backend && .venv/bin/python -m pytest -q` to confirm green.
+
+---
+
+## [New capability] Saved filter presets
+
+The message timeline already exposed four filter controls (text search, role,
+min-tokens, max-tokens), but every session started from scratch — a recurring
+view like "show only tool calls over 500 tokens" had to be reconfigured by hand
+each time. This adds the ability to save the current filter combination as a
+named **preset** and recall it in one click.
+
+**What changed (frontend only, `MessageTimeline.jsx` + `styles.css`):**
+- Presets are stored in `localStorage` under `cv_filter_presets` as an array of
+  `{ name, filter: { query, roleFilter, minTok, maxTok } }`, mirroring the
+  load/save helper pattern already used by `RedactorPanel` (`cv_redact_patterns`).
+- A new presets bar sits under the filter row:
+  - a **Saved views…** dropdown that applies a preset on selection,
+  - a **💾 Save view** button (disabled until at least one filter is active) that
+    prompts for a name and snapshots the four current filter fields,
+  - a **🗑 Delete** button that appears when the active filters match a saved
+    preset.
+- Saving with an existing name overwrites that preset rather than duplicating;
+  presets are kept alphabetically sorted.
+- The dropdown's selected value is derived from whichever preset (if any) matches
+  the live filter state, so it stays in sync when filters are edited or cleared.
+
+No backend changes; existing behaviour (filtering, grouping, clustering) is
+untouched. The four filter `useState`s are reused as-is, so presets simply drive
+the same setters a manual edit would.
+
+**Not run here:** the frontend `vite build` requires interactive approval in this
+sandbox and was not executed. The change is JSX/CSS only and follows the
+existing localStorage + control conventions; run `cd frontend && npx vite build`
+to confirm.
