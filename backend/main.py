@@ -47,6 +47,10 @@ _ALLOWED_PATHS: list[Path] = [
 ]
 
 audit_log = logging.getLogger("context_window.audit")
+# Warnings about the integrity of a loaded state file (e.g. missing per-message
+# token counts that forced local estimation). Kept separate from the audit log
+# so operators can route/filter these "the numbers may be off" alerts on their own.
+load_log = logging.getLogger("context_window.load")
 
 try:
     import tiktoken
@@ -691,6 +695,8 @@ def _build_summary(raw, snapshots: "dict | None" = None) -> tuple[dict, list[dic
     totals: dict[str, int] = {}
     running = 0
     estimated_count = 0
+    estimated_tokens = 0           # token total carried by estimated messages
+    estimated_indices: list[int] = []   # positions that fell back to estimation
     # Partial-retokenization bookkeeping for this build, plus the snapshot we'll
     # publish for the *next* build to diff against.
     store = snapshots if snapshots is not None else {}
@@ -743,6 +749,8 @@ def _build_summary(raw, snapshots: "dict | None" = None) -> tuple[dict, list[dic
         next_snapshot.append((text, ids if isinstance(ids, list) else []))
         if estimated:
             estimated_count += 1
+            estimated_tokens += n
+            estimated_indices.append(i)
         totals[cat] = totals.get(cat, 0) + n
         entry = {
             "index": i,
@@ -781,6 +789,14 @@ def _build_summary(raw, snapshots: "dict | None" = None) -> tuple[dict, list[dic
         "estimated_message_count": estimated_count,
         "message_count": len(summaries),
         "missing_token_counts": estimated_count > 0,
+        # How much of the *total* is guessed, not just how many messages. A few
+        # large estimated messages can dominate the window even when the message
+        # count looks small, so surface the token share for an honest warning.
+        "estimated_token_count": estimated_tokens,
+        "estimated_token_fraction": round(estimated_tokens / running, 4) if running else 0,
+        # Capped list of affected positions so the UI can point at them without
+        # bloating the payload for a file that's missing counts on every message.
+        "estimated_message_indices": estimated_indices[:50],
         # Partial-retokenization payoff for this build: how many edited messages
         # were re-encoded by changed span only, and how many tokens that reused.
         "partial_retokenized_messages": retok_partial,
@@ -841,6 +857,8 @@ def _build_summary_streaming(raw, session: "Session"):
     totals: dict[str, int] = {}
     running = 0
     estimated_count = 0
+    estimated_tokens = 0
+    estimated_indices: list[int] = []
     batch: list[dict] = []
     for i, msg in enumerate(msgs):
         text = message_text(msg)
@@ -850,6 +868,8 @@ def _build_summary_streaming(raw, session: "Session"):
         cat = categorize(msg)
         if estimated:
             estimated_count += 1
+            estimated_tokens += n
+            estimated_indices.append(i)
         totals[cat] = totals.get(cat, 0) + n
         entry = {
             "index": i,
@@ -892,12 +912,42 @@ def _build_summary_streaming(raw, session: "Session"):
         "estimated_message_count": estimated_count,
         "message_count": len(summaries),
         "missing_token_counts": estimated_count > 0,
+        "estimated_token_count": estimated_tokens,
+        "estimated_token_fraction": round(estimated_tokens / running, 4) if running else 0,
+        "estimated_message_indices": estimated_indices[:50],
         "messages": summaries,
     }
+    _warn_missing_token_counts(summary, source="stream", session=session)
     # Commit to the session (like `_ingest_state`) only after a clean pass, so
     # per-token drill-down works on the just-streamed conversation.
     session.state, session.messages, session.tok = raw, full_messages, tok
     yield {"type": "complete", **summary}
+
+
+def _warn_missing_token_counts(summary: dict, source: str, session: "Session") -> None:
+    """Emit a one-line server-side alert when a load fell back to estimation.
+
+    The UI already badges the user, but operators watching the logs get no signal
+    that a file's numbers are partly guessed. Log a single WARNING per load with
+    the message share, the token share, and a sample of affected positions — so a
+    file silently missing its provider usage doesn't go unnoticed. No-op when
+    every message carried an authoritative count.
+    """
+    if not summary.get("missing_token_counts"):
+        return
+    n_est = summary.get("estimated_message_count", 0)
+    n_total = summary.get("message_count", 0)
+    tok_frac = summary.get("estimated_token_fraction", 0)
+    indices = summary.get("estimated_message_indices", [])
+    sample = ",".join(str(i) for i in indices[:10])
+    if len(indices) > 10 or n_est > len(indices):
+        sample += ",…"
+    load_log.warning(
+        "missing token counts source=%s session=%s estimated=%d/%d messages "
+        "(%.1f%% of tokens) tokenizer=%s%s indices=[%s]",
+        source, session.id, n_est, n_total, 100 * tok_frac, summary.get("tokenizer"),
+        " approximate" if summary.get("tokenizer_approximate") else "", sample,
+    )
 
 
 def _ingest_state(raw, session: "Session") -> dict:
@@ -910,6 +960,7 @@ def _ingest_state(raw, session: "Session") -> dict:
     """
     summary, full_messages, tok = _build_summary(raw, session.prev_tokens)
     session.state, session.messages, session.tok = raw, full_messages, tok
+    _warn_missing_token_counts(summary, source="load", session=session)
     return summary
 
 

@@ -2365,3 +2365,55 @@ annotations without any extra coordination.
 - No real-time sync: if reviewer B saves a note while reviewer A has the app
   open, A doesn't see it until they reload. A short polling interval or a
   WebSocket push could close this gap.
+
+---
+
+## [Robustness] Missing-token alerts
+
+When a `state.json` doesn't carry per-message token counts (no `token_count` /
+`tokens` / `usage` fields), the loader falls back to estimating each message with
+the local tokenizer. The file was already flagged (`missing_token_counts`,
+`estimated_message_count`) and the UI showed a count-only badge — but two gaps
+remained: operators watching the logs got **no** signal, and nothing told the
+user **how much of the total** was guessed. A couple of large estimated messages
+can dominate the window while the message count looks reassuringly small.
+
+### What changed
+
+**`backend/main.py`**
+- `_build_summary` and `_build_summary_streaming` now also track the *tokens*
+  carried by estimated messages and the affected positions, adding three fields
+  to the summary:
+  - `estimated_token_count` — total tokens that were estimated rather than read.
+  - `estimated_token_fraction` — that count as a fraction of `used_tokens`
+    (the honest "how much of this is a guess" number).
+  - `estimated_message_indices` — the affected positions (capped at 50 so a file
+    missing counts on every message doesn't bloat the payload).
+- New `_warn_missing_token_counts(summary, source, session)` helper emits a
+  single `WARNING` on a dedicated `context_window.load` logger when a load falls
+  back to estimation, naming the message share, token share, tokenizer, and a
+  sample of affected indices. Called from `_ingest_state` (covers `/api/load`
+  and `/api/load_content`) and from the streaming load's `complete` step. It is
+  **not** called from the bare `_build_summary` path used by the file-watch poll,
+  so a watched file doesn't spam the log on every tick.
+
+**`frontend/src/components/ContextBar.jsx`**
+- The existing missing-counts badge now appends the estimated token share
+  (`~N% of counted tokens`) and lists the affected message indices in its
+  tooltip, so the warning reflects token weight, not just message count.
+
+**`backend/test_main.py`**
+- Extended `test_mixed_token_sources_count_only_missing` to assert the new
+  `estimated_token_count` / `estimated_token_fraction` / `estimated_message_indices`
+  fields, and added `test_missing_token_alert_logged` and
+  `test_no_alert_when_all_counts_present` covering the server-side WARNING.
+
+### What remains / known limits
+
+- Tests could not be executed in this environment (Python/pytest is blocked
+  here); they were written to match the existing `caplog`-free patterns and the
+  established field conventions, but should be run in CI.
+- The token-share warning treats every estimated message as equally trustworthy.
+  It does not attempt to flag *which* estimates are likely most wrong (e.g. dense
+  tool output under an approximate tokenizer) — that would need per-message
+  confidence, not just a present/absent signal.

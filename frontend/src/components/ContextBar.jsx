@@ -61,12 +61,21 @@ export default function ContextBar({ state, selected, onSelect, roleTheme, annot
       {state.missing_token_counts && (
         <div
           className="approx-badge"
-          title="The loaded state file did not carry per-message token counts (token_count / tokens / usage), so they were estimated locally."
+          title={`The loaded state file did not carry per-message token counts (token_count / tokens / usage), so they were estimated locally.${
+            state.estimated_message_indices?.length
+              ? ` Affected message${state.estimated_message_indices.length === 1 ? '' : 's'}: ${state.estimated_message_indices.join(', ')}${
+                  state.estimated_message_count > state.estimated_message_indices.length ? ', …' : ''
+                }.`
+              : ''
+          }`}
         >
           ⚠ {state.estimated_message_count}
           {state.message_count ? ` of ${state.message_count}` : ''} message
           {state.estimated_message_count === 1 ? '' : 's'} had no token count in the file —
-          estimated from the {state.tokenizer_approximate ? 'approximate ' : ''}tokenizer.
+          estimated from the {state.tokenizer_approximate ? 'approximate ' : ''}tokenizer
+          {state.estimated_token_fraction
+            ? ` (~${Math.round(state.estimated_token_fraction * 100)}% of counted tokens)`
+            : ''}.
         </div>
       )}
       <div className="bar" role="group" aria-label="Context window segments">

@@ -205,6 +205,44 @@ def test_mixed_token_sources_count_only_missing(client, tmp_path):
     assert body["messages"][0]["estimated"] is False
     assert body["messages"][0]["tokens"] == 12
     assert body["messages"][1]["estimated"] is True
+    # Only the second message (index 1) was estimated; the token share counts
+    # just its tokens against the total.
+    assert body["estimated_message_indices"] == [1]
+    est_tokens = body["messages"][1]["tokens"]
+    assert body["estimated_token_count"] == est_tokens
+    expected_frac = round(est_tokens / body["used_tokens"], 4)
+    assert body["estimated_token_fraction"] == expected_frac
+
+
+def test_missing_token_alert_logged(client, tmp_path, caplog):
+    # A load that falls back to estimation emits a WARNING on the load logger,
+    # naming the share so operators see it even without the UI.
+    import logging
+    with caplog.at_level(logging.WARNING, logger="context_window.load"):
+        r = load(client, tmp_path, {
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "human", "content": "x", "token_count": 5},
+                {"role": "ai", "content": "estimate me"},
+            ],
+        })
+    assert r.status_code == 200
+    recs = [rec for rec in caplog.records if rec.name == "context_window.load"]
+    assert recs and "missing token counts" in recs[0].getMessage()
+    assert "estimated=1/2" in recs[0].getMessage()
+
+
+def test_no_alert_when_all_counts_present(client, tmp_path, caplog):
+    import logging
+    with caplog.at_level(logging.WARNING, logger="context_window.load"):
+        r = load(client, tmp_path, {
+            "model": "gpt-4o",
+            "messages": [{"role": "human", "content": "x", "token_count": 5}],
+        })
+    assert r.status_code == 200
+    assert r.json()["estimated_token_count"] == 0
+    assert r.json()["estimated_token_fraction"] == 0
+    assert not [rec for rec in caplog.records if rec.name == "context_window.load"]
 
 
 def test_malformed_token_count_falls_back_to_estimate(client, tmp_path):
