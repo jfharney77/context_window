@@ -2,6 +2,51 @@
 
 ---
 
+## [Polish] Per-message bookmarks sidebar
+
+### Summary
+
+Bookmarks (previously just an inline panel buried at the bottom of the
+Analyzer page) are now accessible as a **fixed floating sidebar** on the
+right edge of the viewport. The handle tab is always visible whenever at
+least one message is pinned, so users can jump to bookmarked messages
+without scrolling back to find the panel.
+
+### What changed
+
+**`frontend/src/components/BookmarkPanel.jsx`** — fully rewritten as a
+floating sidebar:
+- A narrow handle tab (`position: fixed; right: 0`) shows the 🔖 icon and
+  the bookmark count at all times while bookmarks exist.
+- Clicking the handle slides the panel open (CSS `width` transition).
+- Each bookmark entry shows the role-colour swatch, message index, role,
+  token count, and a text preview.
+- Clicking an entry calls `onSelect` (shows detail panel) and smoothly
+  scrolls the message into view in the timeline.
+- Individual × buttons remove a single bookmark; "Clear all" removes them
+  all.  The panel auto-closes when the last bookmark is removed.
+- A `B` shortcut hint is shown inside the panel so new users discover the
+  keyboard shortcut.
+
+**`frontend/src/styles.css`** — replaced the old inline `.bookmark-panel`
+block with `.bookmark-sidebar` layout:
+- `.bookmark-sidebar-handle` — amber-tinted pill tab on the right edge.
+- `.bookmark-sidebar-panel` — slides in from the right via a `width`
+  transition, max-height 70 vh with scroll.
+- Dark / Night / Light theme overrides for the handle and panel border.
+
+### What remains / known limits
+
+- Bookmark state is stored in `localStorage` (`cv_bookmarks`) and is
+  cleared on each new file load (by design — bookmarks are per-session).
+  A future improvement could persist bookmarks to a sidecar file alongside
+  annotations.
+- The sidebar overlays the rightmost ~300 px of the viewport when open; on
+  the widest viewports (> ~1500 px wide) there is enough margin that the
+  content is never obscured.
+
+---
+
 ## [Docs] Tooltip legend for message-kind colors
 
 ### Summary
