@@ -2,6 +2,20 @@
 
 ---
 
+## [Docs] Tooltip legend for message-kind colors
+
+### Summary
+
+Each legend swatch in the Context Bar now shows a styled tooltip on hover explaining what that color/category represents. Tooltips appear above the swatch label, use a dark popover with a caret, and wrap at 240 px so they stay readable without overflowing.
+
+### Implementation
+
+- `shared.js` — `CATEGORY_META` already carried a `tooltip` field per category; no changes needed.
+- `ContextBar.jsx` — switched the `legend-item` span from `title={meta.tooltip}` (native browser tooltip) to `data-tooltip={meta.tooltip}` so CSS can target it.
+- `styles.css` — added `::after` (bubble) and `::before` (caret) pseudo-element rules on `.legend-item[data-tooltip]:hover`. Pure CSS, no JS state or third-party library.
+
+---
+
 ## [Polish] Per-message bookmarks sidebar
 
 ### Summary
