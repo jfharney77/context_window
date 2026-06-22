@@ -22,7 +22,7 @@ from typing import Callable
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ValidationError
 
 # --- Security configuration --------------------------------------------------
@@ -3320,3 +3320,121 @@ def list_sibling_runs(_auth: None = Depends(_verify_api_key)):
                 "timestamp": raw.get("timestamp"),
             })
     return {"files": files}
+
+
+# ---------------------------------------------------------------------------
+# Prometheus metrics — scrape context stats into Grafana without custom
+# instrumentation (e.g. running the visualizer as a sidecar).
+# ---------------------------------------------------------------------------
+
+# Content type Prometheus expects for the text exposition format (v0.0.4).
+_PROM_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
+
+
+def _prom_escape(value: str) -> str:
+    """Escape a Prometheus label value: backslash, double-quote, newline."""
+    return (
+        str(value)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+    )
+
+
+def _prom_labels(pairs: list[tuple[str, str]]) -> str:
+    """Render ``{k="v",...}`` for a list of label name/value pairs."""
+    if not pairs:
+        return ""
+    inner = ",".join(f'{k}="{_prom_escape(v)}"' for k, v in pairs)
+    return "{" + inner + "}"
+
+
+def _render_prometheus() -> str:
+    """Render context stats for every loaded session in Prometheus text format.
+
+    One time series per (loaded) session, labelled by ``session`` and ``model``:
+
+    - ``context_window_total_tokens`` — tokens currently occupying the window.
+    - ``context_window_size_tokens`` — the model's published window size.
+    - ``context_window_fill_pct`` — percent of the window used (0–100).
+    - ``context_window_messages{role=...}`` — message count per role/category.
+
+    Plus a process-wide ``context_window_active_sessions`` gauge. Sessions with
+    no state loaded are skipped (they have no numbers worth a series), so a fresh
+    server with only the empty default session emits just the session gauge.
+    """
+    lines: list[str] = []
+
+    def metric(name: str, help_text: str, samples: list[tuple[str, float]]) -> None:
+        lines.append(f"# HELP {name} {help_text}")
+        lines.append(f"# TYPE {name} gauge")
+        for labels, value in samples:
+            # Render ints without a trailing ".0" for readability.
+            v = int(value) if isinstance(value, float) and value.is_integer() else value
+            lines.append(f"{name}{labels} {v}")
+
+    total_samples: list[tuple[str, float]] = []
+    size_samples: list[tuple[str, float]] = []
+    fill_samples: list[tuple[str, float]] = []
+    role_samples: list[tuple[str, float]] = []
+
+    for sess in _SESSIONS.values():
+        if not sess.messages:
+            continue
+        model = sess.state.get("model", "unknown") or "unknown"
+        base = [("session", sess.id), ("model", model)]
+        labels = _prom_labels(base)
+
+        used = sum(m["tokens"] for m in sess.messages)
+        window = sess.state.get("context_window_tokens", 128_000) or 0
+        fill = round(100 * used / window, 2) if window else 0
+
+        total_samples.append((labels, used))
+        size_samples.append((labels, window))
+        fill_samples.append((labels, fill))
+
+        by_role: dict[str, int] = {}
+        for m in sess.messages:
+            role = m.get("category") or m.get("role") or "other"
+            by_role[role] = by_role.get(role, 0) + 1
+        for role, count in sorted(by_role.items()):
+            role_samples.append((_prom_labels(base + [("role", role)]), count))
+
+    metric(
+        "context_window_total_tokens",
+        "Total tokens currently occupying the context window.",
+        total_samples,
+    )
+    metric(
+        "context_window_size_tokens",
+        "Published context-window size for the loaded model, in tokens.",
+        size_samples,
+    )
+    metric(
+        "context_window_fill_pct",
+        "Percent of the context window currently used (0-100).",
+        fill_samples,
+    )
+    metric(
+        "context_window_messages",
+        "Number of messages in the loaded context window, by role/category.",
+        role_samples,
+    )
+    metric(
+        "context_window_active_sessions",
+        "Number of active sessions tracked by the server.",
+        [("", len(_SESSIONS))],
+    )
+    return "\n".join(lines) + "\n"
+
+
+@app.get("/metrics")
+def metrics():
+    """Expose context stats in Prometheus text format for scraping.
+
+    Unauthenticated by design (like ``/api/health``) so a Prometheus sidecar can
+    scrape it without juggling the app's API key. Aggregates over every loaded
+    session, so a single visualizer instance shared by several tabs reports a
+    series per conversation. See `_render_prometheus` for the exposed metrics.
+    """
+    return PlainTextResponse(_render_prometheus(), media_type=_PROM_CONTENT_TYPE)

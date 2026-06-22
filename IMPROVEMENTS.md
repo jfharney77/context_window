@@ -2892,3 +2892,37 @@ the same setters a manual edit would.
 sandbox and was not executed. The change is JSX/CSS only and follows the
 existing localStorage + control conventions; run `cd frontend && npx vite build`
 to confirm.
+
+## [Integration] Prometheus metrics endpoint
+
+Added an unauthenticated `GET /metrics` endpoint that exposes live context
+stats in the Prometheus text exposition format (v0.0.4), so teams running the
+visualizer as a sidecar can scrape context usage into Grafana without writing
+custom instrumentation.
+
+**Exposed metrics** (all gauges):
+- `context_window_total_tokens{session,model}` — tokens occupying the window.
+- `context_window_size_tokens{session,model}` — the model's published window size.
+- `context_window_fill_pct{session,model}` — percent of the window used (0–100).
+- `context_window_messages{session,model,role}` — message count per role/category.
+- `context_window_active_sessions` — process-wide active-session gauge.
+
+**Design notes:**
+- One time series per *loaded* session, labelled by `session` id and `model`,
+  so a single instance shared across browser tabs reports a series per
+  conversation. Empty sessions (no state loaded) are skipped, so a fresh server
+  emits only the `active_sessions` gauge.
+- Unauthenticated by design, matching `/api/health`, so a Prometheus sidecar can
+  scrape it without juggling the app's `API_KEY`. If you front the service with
+  an auth proxy, scope `/metrics` accordingly.
+- Label values are escaped per the Prometheus spec (backslash, quote, newline).
+- Reuses already-tokenized `Session.messages`/`state` — no re-encoding on scrape.
+
+**Tests:** added `test_metrics_empty_is_prometheus_text` and
+`test_metrics_reports_loaded_session` to `backend/test_main.py`. (pytest is
+blocked in this sandbox and was not run here; run `cd backend && .venv/bin/python
+-m pytest -v -k metrics` to confirm.)
+
+**Remaining / future work:** the metrics are pull-only and reflect whatever
+sessions are currently loaded; there is no historical retention or per-tool-call
+breakdown yet, and no frontend surfacing of the endpoint URL.

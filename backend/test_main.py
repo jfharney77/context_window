@@ -1594,3 +1594,35 @@ def test_system_prompt_diff_multipart_joined(client, tmp_path):
     assert spd["tokens_b"] == 0
     assert spd["removed_tokens"] > 0
     assert spd["net_token_delta"] < 0
+
+
+def test_metrics_empty_is_prometheus_text(client):
+    """With no state loaded, /metrics still exposes the active-sessions gauge."""
+    r = client.get("/metrics")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/plain")
+    body = r.text
+    assert "# HELP context_window_active_sessions" in body
+    assert "# TYPE context_window_active_sessions gauge" in body
+    assert "context_window_active_sessions " in body
+
+
+def test_metrics_reports_loaded_session(client, tmp_path):
+    """A loaded session emits total_tokens, fill_pct, and per-role message counts."""
+    sid = "metrics-test"
+    state = {"model": "gpt-4o", "context_window_tokens": 1000, "messages": [
+        {"role": "system", "content": "You are helpful."},
+        {"role": "human", "content": "hello there"},
+        {"role": "ai", "content": "hi"}]}
+    path = write_state(tmp_path, state)
+    r = client.post("/api/load", json={"path": path}, headers={"X-Session-Id": sid})
+    assert r.status_code == 200
+
+    body = client.get("/metrics").text
+    assert 'context_window_total_tokens{session="' + sid + '",model="gpt-4o"}' in body
+    assert 'context_window_size_tokens{session="' + sid + '",model="gpt-4o"} 1000' in body
+    assert 'context_window_fill_pct{session="' + sid + '",model="gpt-4o"}' in body
+    # One message each for system / human / ai categories.
+    assert 'context_window_messages{session="' + sid + '",model="gpt-4o",role="system"} 1' in body
+    assert 'context_window_messages{session="' + sid + '",model="gpt-4o",role="human"} 1' in body
+    assert 'context_window_messages{session="' + sid + '",model="gpt-4o",role="ai"} 1' in body
