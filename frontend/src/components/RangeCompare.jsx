@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react'
 import { CATEGORY_META, fmt } from '../shared'
+import { useApi } from '../api.jsx'
 
 // Defined at module scope (not inside RangeCompare) so React keeps the same
 // component identity across renders — otherwise the number inputs would remount
@@ -51,6 +52,7 @@ function RangePicker({ label, n, start, end, setStart, setEnd }) {
 // /api/range_compare on every change (debounced) and renders the two windows
 // side by side with a per-category delta.
 export default function RangeCompare({ state, onSelectMsg }) {
+  const api = useApi()
   const n = state?.messages?.length ?? 0
   const mid = Math.floor(n / 2)
 
@@ -80,7 +82,7 @@ export default function RangeCompare({ state, onSelectMsg }) {
     const ctrl = new AbortController()
     const t = setTimeout(async () => {
       try {
-        const res = await fetch('/api/range_compare', {
+        const res = await api.fetch('/api/range_compare', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

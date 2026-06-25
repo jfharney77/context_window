@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { TOKEN_COLORS, fmt } from '../shared'
+import { useApi } from '../api.jsx'
 
 // Copy text to the clipboard, falling back to a hidden textarea + execCommand
 // for non-secure contexts (e.g. plain-http localhost) where navigator.clipboard
@@ -58,6 +59,7 @@ function CopyButton({ text }) {
 // "Copy ticket text" always works, even with no tracker configured, so the body
 // can be pasted into any board.
 function FileAsBugButton({ index }) {
+  const api = useApi()
   const [open, setOpen] = useState(false)
   const [data, setData] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -71,7 +73,7 @@ function FileAsBugButton({ index }) {
     setBusy(true)
     setErr(null)
     try {
-      const res = await fetch('/api/file_as_bug', {
+      const res = await api.fetch('/api/file_as_bug', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ index }),
@@ -146,6 +148,7 @@ function FileAsBugButton({ index }) {
 // "partial" nature of the work is visible, plus the refreshed window totals the
 // parent needs to keep the context bar aligned.
 function RetokenizePanel({ index, initialText, onRetokenized }) {
+  const api = useApi()
   const [text, setText] = useState(initialText ?? '')
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState(null) // last /api/retokenize response
@@ -157,7 +160,7 @@ function RetokenizePanel({ index, initialText, onRetokenized }) {
     setBusy(true)
     setErr(null)
     try {
-      const res = await fetch('/api/retokenize', {
+      const res = await api.fetch('/api/retokenize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ index, new_text: text }),

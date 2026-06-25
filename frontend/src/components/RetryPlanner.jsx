@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { CATEGORY_META, fmt } from '../shared'
+import { useApi } from '../api.jsx'
 
 // Message retry planner: asks the backend for cheaper *mechanical* rewrites of
 // the loaded run's heaviest messages (minify JSON, strip embedded blobs, drop
@@ -8,6 +9,7 @@ import { CATEGORY_META, fmt } from '../shared'
 // rewrite were applied. ``pricePerKTok`` (from App) turns token savings into a
 // dollar estimate when the model's input price is known. No LLM call involved.
 export default function RetryPlanner({ state, pricePerKTok, onSelectMsg }) {
+  const api = useApi()
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
@@ -21,7 +23,7 @@ export default function RetryPlanner({ state, pricePerKTok, onSelectMsg }) {
     setLoading(true)
     setError(null)
     try {
-      const res = await fetch('/api/retry_planner', {
+      const res = await api.fetch('/api/retry_planner', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ top_n: 10, min_tokens: 150 }),

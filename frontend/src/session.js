@@ -37,11 +37,34 @@ export function getSessionId() {
   }
 }
 
-// Append the tab's session id as a query param to an API URL (for EventSource
-// and WebSocket URLs, which can't carry the X-Session-Id header).
-export function withSession(url) {
+// Append a session id as a query param to an API URL (for EventSource and
+// WebSocket URLs, which can't carry the X-Session-Id header). Pass an explicit
+// `sessionId` for a per-panel viewer; omit it to use this tab's default id.
+export function withSession(url, sessionId) {
   const sep = url.includes('?') ? '&' : '?'
-  return `${url}${sep}session=${encodeURIComponent(getSessionId())}`
+  return `${url}${sep}session=${encodeURIComponent(sessionId || getSessionId())}`
+}
+
+// Build a session-scoped API client so each viewer panel talks to its own
+// backend session. Unlike the global `installSessionFetch` monkeypatch (which
+// stamps one id onto every request), this binds an explicit `sessionId` so N
+// panels can be open at once, each isolated. `fetch` sets the X-Session-Id
+// header; `withSession` carries the id on SSE/WS URLs that can't set headers.
+export function makeApi(sessionId) {
+  const id = sessionId || getSessionId()
+  return {
+    sessionId: id,
+    fetch(input, init = {}) {
+      const headers = new Headers(
+        init.headers || (typeof input !== 'string' ? input.headers : undefined),
+      )
+      headers.set('X-Session-Id', id)
+      return window.fetch(input, { ...init, headers })
+    },
+    withSession(url) {
+      return withSession(url, id)
+    },
+  }
 }
 
 // Monkeypatch window.fetch once so every same-origin /api/ request carries the

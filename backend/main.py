@@ -1219,6 +1219,23 @@ def delete_session(sid: str, _auth: None = Depends(_verify_api_key)):
     return {"deleted": True, "cleared": False, "session_id": sid}
 
 
+@app.get("/api/session/ping")
+def ping_session(session: Session = Depends(get_session)):
+    """Keep-alive + eviction probe for an open viewer panel.
+
+    Resolving the session (via the dependency) refreshes its ``last_active`` so an
+    open-but-idle panel isn't idle-evicted, and creates it if it was already
+    evicted. The ``state_loaded`` flag lets the panel detect that recreation
+    (empty session) and transparently reload its source. See the multi-viewer
+    frontend's keep-alive loop.
+    """
+    return {
+        "session_id": session.id,
+        "state_loaded": bool(session.messages),
+        "message_count": len(session.messages),
+    }
+
+
 @app.get("/api/settings/size_precheck")
 def get_size_precheck_settings(_auth: None = Depends(_verify_api_key)):
     """Report the large-file warning threshold and parse-time calibration.

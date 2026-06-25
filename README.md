@@ -31,6 +31,20 @@ Open http://localhost:5173, paste the absolute path to a `state.json`, click **L
   **Text** and the actual **Tokens** (cl100k_base BPE via tiktoken), each token shown
   as a chip with its token id on hover (`·` = space, `⏎` = newline).
 
+## Multiple viewers
+
+The Analyzer tab is a **workspace of independent viewer panels** — click **＋ Add
+viewer** to open as many as you like, each bound to its own backend session so you
+can inspect different agents' `state.json` files side by side. Switch the layout
+between **Grid / Columns / Tabs**, rename a panel inline, and close panels with ✕.
+The arrangement (panels, labels, and path sources) is restored on reload; uploaded
+files restore to an empty loader since their contents aren't persisted.
+
+Each panel keeps its session alive with a periodic ping and transparently reloads
+its source if the server evicted the session. The server caps concurrent sessions
+via `SESSION_MAX` (default 64) and idle-evicts after `SESSION_TTL_SECONDS`
+(default 2h); raise `SESSION_MAX` if you routinely open many panels across tabs.
+
 ## state.json format
 
 ```json

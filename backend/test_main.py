@@ -1815,3 +1815,61 @@ def test_file_as_bug_linear_and_jira_urls(client, tmp_path, monkeypatch):
         "https://acme.atlassian.net/secure/CreateIssueDetails!init.jspa?")
     assert "pid=10001" in jira and "issuetype=10004" in jira
     assert "summary=" in jira and "description=" in jira
+
+
+# ---- Multi-viewer: per-session isolation + keep-alive --------------------------
+
+def _two_state_files(tmp_path):
+    a = tmp_path / "a.json"
+    b = tmp_path / "b.json"
+    a.write_text(json.dumps({"model": "gpt-4o", "context_window_tokens": 1000,
+                             "messages": [{"role": "human", "content": "alpha"}]}))
+    b.write_text(json.dumps({"model": "qwen2.5", "context_window_tokens": 2000,
+                             "messages": [{"role": "human", "content": "beta beta"},
+                                          {"role": "ai", "content": "gamma"}]}))
+    return str(a), str(b)
+
+
+def test_two_sessions_do_not_clobber_each_other(client, tmp_path):
+    a, b = _two_state_files(tmp_path)
+    ra = client.post("/api/load", json={"path": a}, headers={"X-Session-Id": "s-a"})
+    rb = client.post("/api/load", json={"path": b}, headers={"X-Session-Id": "s-b"})
+    assert ra.status_code == 200 and rb.status_code == 200
+    assert ra.json()["model"] == "gpt-4o"
+    assert rb.json()["model"] == "qwen2.5"
+    # Each session sees only its own message count via per-session drill-down.
+    m_a = client.get("/api/message/0", headers={"X-Session-Id": "s-a"}).json()
+    m_b = client.get("/api/message/0", headers={"X-Session-Id": "s-b"}).json()
+    assert "alpha" in m_a["text"]
+    assert "beta" in m_b["text"]
+    # Session b has a second message; session a does not.
+    assert client.get("/api/message/1", headers={"X-Session-Id": "s-b"}).status_code == 200
+    assert client.get("/api/message/1", headers={"X-Session-Id": "s-a"}).status_code == 404
+
+
+def test_deleting_one_session_leaves_the_other_intact(client, tmp_path):
+    a, b = _two_state_files(tmp_path)
+    client.post("/api/load", json={"path": a}, headers={"X-Session-Id": "s-a"})
+    client.post("/api/load", json={"path": b}, headers={"X-Session-Id": "s-b"})
+    d = client.delete("/api/session/s-a")
+    assert d.status_code == 200 and d.json()["deleted"] is True
+    # b still resolves and is loaded; a is gone (recreated empty on next touch).
+    assert client.get("/api/session/ping", headers={"X-Session-Id": "s-b"}).json()["state_loaded"] is True
+    assert client.get("/api/message/0", headers={"X-Session-Id": "s-b"}).status_code == 200
+
+
+def test_session_ping_reports_load_state_and_recreates_evicted(client, tmp_path):
+    a, _ = _two_state_files(tmp_path)
+    # Unknown id: ping creates it empty.
+    p0 = client.get("/api/session/ping", headers={"X-Session-Id": "s-ping"})
+    assert p0.status_code == 200
+    assert p0.json()["state_loaded"] is False
+    # After loading, ping reports state_loaded.
+    client.post("/api/load", json={"path": a}, headers={"X-Session-Id": "s-ping"})
+    p1 = client.get("/api/session/ping", headers={"X-Session-Id": "s-ping"})
+    assert p1.json()["state_loaded"] is True and p1.json()["message_count"] == 1
+    # Simulate eviction: deleting then pinging recreates an empty session, which is
+    # how the frontend detects it must reload its source.
+    client.delete("/api/session/s-ping")
+    p2 = client.get("/api/session/ping", headers={"X-Session-Id": "s-ping"})
+    assert p2.json()["state_loaded"] is False

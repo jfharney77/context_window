@@ -4554,3 +4554,172 @@ button.primary:hover {
   border-color: #ff8182;
   color: #cf222e;
 }
+
+/* ---- Multi-viewer workspace ------------------------------------------------ */
+.workspace {
+  margin-top: 8px;
+}
+
+.workspace-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+.ws-add-btn {
+  white-space: nowrap;
+}
+
+.ws-count {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.ws-layout-group {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.ws-layout-btn.active {
+  background: var(--accent-bg);
+  border-color: var(--accent, #1f6feb);
+  color: var(--text);
+}
+
+.ws-tabbar {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.ws-tab {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 13px;
+  cursor: pointer;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-tab.active {
+  background: var(--accent-bg);
+  color: var(--text);
+  border-color: var(--accent, #1f6feb);
+}
+
+/* Layouts: grid wraps responsively, columns scroll horizontally, tabs shows one. */
+.workspace-canvas.layout-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(440px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.workspace-canvas.layout-columns {
+  display: flex;
+  gap: 16px;
+  overflow-x: auto;
+  align-items: flex-start;
+  padding-bottom: 8px;
+}
+
+.workspace-canvas.layout-columns .workspace-cell {
+  flex: 0 0 520px;
+  max-width: 520px;
+}
+
+.workspace-canvas.layout-tabs {
+  display: block;
+}
+
+.workspace-cell[hidden] {
+  display: none;
+}
+
+/* Each panel: a bordered card with a per-panel accent stripe so multiple open
+   viewers are easy to tell apart. */
+.viewer-panel {
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--panel-accent, var(--border));
+  border-radius: 8px;
+  background: var(--bg);
+  padding: 12px 14px;
+  min-width: 0;
+}
+
+.viewer-panel.viewer-active {
+  box-shadow: 0 0 0 1px var(--panel-accent, var(--accent, #1f6feb));
+}
+
+.viewer-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.viewer-accent-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.viewer-label-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  padding: 3px 6px;
+  border-radius: 6px;
+}
+
+.viewer-label-input:hover {
+  border-color: var(--border);
+}
+
+.viewer-label-input:focus {
+  outline: none;
+  border-color: var(--accent, #1f6feb);
+  background: var(--surface);
+}
+
+.viewer-head-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.viewer-head-model {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.viewer-close-btn {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  font-size: 14px;
+  line-height: 1;
+}

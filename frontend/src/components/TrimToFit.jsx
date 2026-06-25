@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { fmt } from '../shared'
+import { useApi } from '../api.jsx'
 
 export default function TrimToFit({ state }) {
+  const api = useApi()
   const window_ = state?.context_window_tokens ?? 128_000
   const used = state?.used_tokens ?? 0
   const [target, setTarget] = useState(Math.round(window_ * 0.75))
@@ -16,7 +18,7 @@ export default function TrimToFit({ state }) {
     setResult(null)
     setConfirmed(false)
     try {
-      const res = await fetch('/api/trim_to_fit', {
+      const res = await api.fetch('/api/trim_to_fit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ target_tokens: target }),
