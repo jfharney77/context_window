@@ -3163,3 +3163,36 @@ Run `cd backend && .venv/bin/python -m pytest -v -k precheck` and
 **Remaining / future work:** the parse-time estimate is a single throughput
 constant rather than a per-content-type model, and the warning is a blocking
 `window.confirm` rather than an inline dismissible banner.
+
+---
+
+## [Docs] Context Visualizer slide deck (`context_visualizer_deck.pptx`)
+
+### Summary
+
+A 10-slide 16:9 PowerPoint deck explaining the Context Visualizer project to
+engineers building LangGraph (or other) LLM agents. Covers: the problem,
+what the tool does, instrumentation flow, architecture, key views, why it
+matters, demo walkthrough, security posture, and getting-started commands.
+
+### Files
+
+- **`build_deck.py`** — self-contained build script (python-pptx); run it to
+  regenerate or update the deck.
+- **`context_visualizer_deck.pptx`** — output artifact (16:9, dark theme,
+  10 slides matching `POWERPOINT_SPEC.md` exactly).
+
+### How to rebuild
+
+```bash
+pip install python-pptx          # one-time
+python3 build_deck.py            # writes context_visualizer_deck.pptx
+```
+
+The script has no other dependencies; all slide content is inline. To narrate
+the deck into a video use the sibling `slides2video` project as noted in
+`POWERPOINT_SPEC.md`.
+
+**Note:** `python3` execution requires approval in this sandbox and the .pptx
+was not generated automatically. Run `python3 build_deck.py` from the project
+root to produce the file.
