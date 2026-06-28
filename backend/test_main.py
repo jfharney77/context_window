@@ -746,6 +746,57 @@ def test_compare_models_unknown_baseline_falls_back_to_lightest(client, tmp_path
     assert body["models"][0]["is_baseline"] is True
 
 
+def test_compare_models_default_lineup_flags_mixing(client, tmp_path):
+    # The default lineup mixes exact (gpt/llama/qwen/mistral) with approximate
+    # (claude/gemini cl100k stand-ins), so the comparison must flag itself.
+    r = _compare(client, tmp_path, {
+        "messages": [{"role": "human", "content": "hello world from the agent"}],
+    })
+    body = r.json()
+    assert body["comparison_mixes_approximate"] is True
+    assert "claude-opus-4-8" in body["approximate_models"]
+    assert "gemini-1.5-pro" in body["approximate_models"]
+
+
+def test_compare_models_mixed_lineup_baseline_is_exact(client, tmp_path):
+    # With no explicit baseline and a mixed lineup, the baseline must be an
+    # exact-tokenizer model (not a Claude/Gemini count that cl100k undercounts).
+    r = _compare(client, tmp_path, {
+        "messages": [{"role": "human", "content": "hello world from the agent " * 10}],
+    }, models=["claude-opus-4-8", "gemini-1.5-pro", "gpt-4o"])
+    body = r.json()
+    baseline = next(m for m in body["models"] if m["is_baseline"])
+    assert baseline["tokenizer_approximate"] is False
+    assert body["baseline_model"] == baseline["model"]
+    # Rows crossing the exact/approximate boundary are flagged not-comparable.
+    for m in body["models"]:
+        assert m["delta_comparable"] == (m["tokenizer_approximate"] == baseline["tokenizer_approximate"])
+    assert any(m["delta_comparable"] is False for m in body["models"])
+
+
+def test_compare_models_all_exact_no_mixing(client, tmp_path):
+    r = _compare(client, tmp_path, {
+        "messages": [{"role": "human", "content": "hello world"}],
+    }, models=["gpt-4o", "gpt-4", "llama-3.1-8b"])
+    body = r.json()
+    assert body["comparison_mixes_approximate"] is False
+    assert body["approximate_models"] == []
+    assert all(m["delta_comparable"] is True for m in body["models"])
+
+
+def test_compare_models_all_approximate_falls_back_to_lightest(client, tmp_path):
+    # Every model approximate => no exact baseline available; fall back to the
+    # overall lightest without crashing, and don't flag mixing (no exact rows).
+    r = _compare(client, tmp_path, {
+        "messages": [{"role": "human", "content": "hello world from the agent"}],
+    }, models=["claude-opus-4-8", "gemini-1.5-pro"])
+    body = r.json()
+    assert body["comparison_mixes_approximate"] is False
+    assert body["baseline_model"] == body["models"][0]["model"]
+    assert body["models"][0]["is_baseline"] is True
+    assert all(m["delta_comparable"] is True for m in body["models"])
+
+
 # --- compaction preview ----------------------------------------------------
 
 def test_compaction_preview_requires_loaded_state(client):

@@ -2,6 +2,63 @@
 
 ---
 
+## [Correctness] Tokenizer-fair multi-model comparison (CRITIQUE_SPEC_2)
+
+`/api/compare_models` ranked models lightest-first and anchored every "X% more
+tokens" delta on the lightest result — but `used_tokens` mixes scales: OpenAI/
+Qwen/Llama/Mistral get **exact** tokenizers while Claude/Gemini fall back to
+cl100k (which the code itself notes undercounts Claude). So an undercounted model
+could win the baseline slot it didn't deserve and inflate every other delta, and
+cross-fidelity deltas read as model-efficiency facts when they were tokenizer
+artifacts. The default lineup forced this mix on every call.
+
+### Backend (`backend/main.py`, `compare_models`)
+
+- **Baseline prefers an exact tokenizer.** When no explicit `baseline` is given,
+  the baseline is now the lightest model with `tokenizer_approximate == False`,
+  falling back to the overall lightest only if *every* model is approximate. This
+  keeps the delta denominator on a trustworthy scale whenever any exact model is
+  present.
+- **Top-level mixing signal.** The response now carries
+  `comparison_mixes_approximate` (true iff the lineup has both exact and
+  approximate models) and `approximate_models` (the list of approximate names).
+- **Per-row `delta_comparable`** — `True` only when a row shares tokenizer
+  fidelity with the baseline. Rows where it's `False` span the exact↔approximate
+  boundary and must be shown as estimates, not facts.
+
+Existing fields (`delta_vs_baseline`, `pct_vs_baseline`, `is_baseline`, sort
+order) are unchanged, so an all-exact lineup behaves exactly as before.
+
+### Frontend (`frontend/src/components/ModelCompare.jsx`, `styles.css`)
+
+- A `.mc-mixed-warning` banner renders when `comparison_mixes_approximate` is
+  true, naming the approximate models and explaining the deltas across the
+  boundary are estimates.
+- Cross-fidelity deltas render with a `~` prefix and a dashed/muted style (badge
+  `.mc-delta.estimate`, row `.mc-row-estimate`, table cell `.mc-estimate-cell`),
+  so no approximate-vs-exact percentage is presented as a precise figure.
+
+### Tests (`backend/test_main.py`)
+
+Four new cases: default lineup sets `comparison_mixes_approximate` and lists
+claude/gemini in `approximate_models`; a mixed lineup picks an exact baseline and
+flags boundary-crossing rows `delta_comparable: false`; an all-exact lineup
+leaves the flag false with all rows comparable; an all-approximate lineup falls
+back to the lightest baseline without crashing.
+
+### Not done (Spec item 5, explicitly optional)
+
+The opt-in exact path (calling provider `count_tokens` APIs for Claude/Gemini
+when a key is configured) was left out — it adds a network dependency and is not
+covered by the acceptance criteria. The local-only flagging above fully satisfies
+the goal "a user never reads a tokenizer artifact as a model-efficiency result".
+
+> Verification note: Python/pytest execution is blocked in this environment, so
+> the new tests were authored against the contract but not auto-run. Run
+> `cd backend && .venv/bin/python -m pytest -k compare_models -q` to confirm.
+
+---
+
 ## [Integration] Slack export ("Share to Slack")
 
 ### Summary

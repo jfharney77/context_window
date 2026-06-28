@@ -24,9 +24,13 @@ function baselineBadge(m) {
     if (m.is_baseline) return <span className="mc-baseline-tag">baseline</span>
     if (m.delta_vs_baseline === 0) return <span className="mc-delta">±0</span>
     const up = m.delta_vs_baseline > 0
+    // delta_comparable === false means this delta crosses the exact/approximate
+    // tokenizer boundary — show it as an estimate (~) rather than a precise figure.
+    const estimate = m.delta_comparable === false
     return (
-        <span className={`mc-delta ${up ? 'up' : 'down'}`}>
-            {up ? '+' : '−'}{fmt(Math.abs(m.delta_vs_baseline))} ({up ? '+' : '−'}{Math.abs(m.pct_vs_baseline)}%)
+        <span className={`mc-delta ${up ? 'up' : 'down'} ${estimate ? 'estimate' : ''}`}
+            title={estimate ? 'Estimate — this delta spans an exact↔approximate tokenizer boundary' : undefined}>
+            {estimate ? '~' : ''}{up ? '+' : '−'}{fmt(Math.abs(m.delta_vs_baseline))} ({up ? '+' : '−'}{Math.abs(m.pct_vs_baseline)}%)
         </span>
     )
 }
@@ -34,8 +38,11 @@ function baselineBadge(m) {
 function ModelRow({ m, scaleWindow, categories }) {
     const pct = (tokens) => (scaleWindow ? (100 * tokens) / scaleWindow : 0)
     const showLine = m.context_window_tokens < scaleWindow
+    // Rows whose delta crosses the exact/approximate boundary are dashed/greyed
+    // so an approximate-vs-exact percentage is never read as a precise figure.
+    const estimateRow = m.delta_comparable === false && !m.is_baseline
     return (
-        <div className="mc-row">
+        <div className={`mc-row ${estimateRow ? 'mc-row-estimate' : ''}`}>
             <div className="mc-row-head">
                 <span className="mc-model">{m.model}</span>
                 <span className={m.tokenizer_approximate ? 'approx' : ''}>{m.tokenizer}</span>
@@ -258,6 +265,15 @@ export default function ModelCompare() {
                         )}
                     </div>
 
+                    {result.comparison_mixes_approximate && (
+                        <div className="mc-mixed-warning" role="alert">
+                            ⚠ Counts for <strong>{result.approximate_models.join(', ')}</strong> are
+                            estimated with cl100k and <em>undercount</em> these models — deltas crossing
+                            the exact↔approximate boundary (marked <span className="mc-delta estimate">~</span> /
+                            dashed) are approximate, not exact model-efficiency figures.
+                        </div>
+                    )}
+
                     <div className="mc-rows">
                         {result.models.map((m) => (
                             <ModelRow key={m.model} m={m} scaleWindow={scaleWindow} categories={result.categories} />
@@ -317,10 +333,10 @@ export default function ModelCompare() {
                                 <tr>
                                     <td>vs baseline</td>
                                     {result.models.map((m) => (
-                                        <td key={m.model}>
+                                        <td key={m.model} className={m.delta_comparable === false && !m.is_baseline ? 'mc-estimate-cell' : ''}>
                                             {m.is_baseline
                                                 ? '—'
-                                                : `${m.delta_vs_baseline > 0 ? '+' : '−'}${fmt(Math.abs(m.delta_vs_baseline))} (${m.delta_vs_baseline > 0 ? '+' : '−'}${Math.abs(m.pct_vs_baseline)}%)`}
+                                                : `${m.delta_comparable === false ? '~' : ''}${m.delta_vs_baseline > 0 ? '+' : '−'}${fmt(Math.abs(m.delta_vs_baseline))} (${m.delta_vs_baseline > 0 ? '+' : '−'}${Math.abs(m.pct_vs_baseline)}%)`}
                                         </td>
                                     ))}
                                 </tr>

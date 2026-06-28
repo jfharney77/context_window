@@ -1751,6 +1751,40 @@ h2 {
   background: #122017;
 }
 
+/* A delta that spans the exact↔approximate tokenizer boundary: shown as an
+   estimate (dashed border, muted) so an approx-vs-exact % never reads as fact. */
+.mc-delta.estimate {
+  border-style: dashed;
+  opacity: 0.85;
+}
+
+/* Whole row whose delta is an estimate: dashed left accent + slightly muted. */
+.mc-row-estimate {
+  border-style: dashed;
+  opacity: 0.9;
+}
+
+.mc-estimate-cell {
+  font-style: italic;
+  color: var(--text-muted);
+}
+
+/* Top-level banner when the lineup mixes exact and approximate tokenizers. */
+.mc-mixed-warning {
+  background: #2d2113;
+  border: 1px solid #5a3c1f;
+  color: #f0883e;
+  border-radius: 6px;
+  padding: 9px 13px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  margin-bottom: 12px;
+}
+
+.mc-mixed-warning .mc-delta {
+  display: inline-block;
+}
+
 /* The track spans the widest window across the compared models; every row uses
    the same scale so usage is comparable. .mc-fill holds the category segments
    (token usage on that shared scale); .mc-window-line marks where this model's

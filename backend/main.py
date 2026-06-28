@@ -2771,17 +2771,31 @@ def compare_models(request: Request, req: CompareModelsRequest, _auth: None = De
     results.sort(key=lambda r: r["used_tokens"])
 
     # Pick the baseline every model is measured against. Honour an explicit
-    # request when it names one of the compared models; otherwise use the
-    # lightest (results are sorted lightest-first), so deltas read as the extra
-    # tokens a less-efficient tokenizer spends on the identical conversation.
-    baseline = next((r for r in results if r["model"] == req.baseline), results[0])
+    # request when it names one of the compared models; otherwise prefer the
+    # lightest model with an *exact* tokenizer, so the denominator stays on a
+    # trustworthy scale. Only when every model is approximate (no exact
+    # tokenizer in the lineup) do we fall back to the overall lightest. This
+    # avoids anchoring deltas on a Claude/Gemini count that cl100k undercounts.
+    baseline = next((r for r in results if r["model"] == req.baseline), None)
+    if baseline is None:
+        baseline = next(
+            (r for r in results if not r["tokenizer_approximate"]),
+            results[0],
+        )
     baseline_used = baseline["used_tokens"]
     for r in results:
         delta = r["used_tokens"] - baseline_used
         r["delta_vs_baseline"] = delta
         r["pct_vs_baseline"] = round(100 * delta / baseline_used, 1) if baseline_used else 0
         r["is_baseline"] = r["model"] == baseline["model"]
+        # A delta is only directly comparable when this model and the baseline
+        # share tokenizer fidelity. A delta that crosses the exact/approximate
+        # boundary mixes scales (e.g. o200k-exact vs cl100k-approx) and must be
+        # rendered as an estimate, not a fact.
+        r["delta_comparable"] = r["tokenizer_approximate"] == baseline["tokenizer_approximate"]
 
+    any_approx = any(r["tokenizer_approximate"] for r in results)
+    any_exact = any(not r["tokenizer_approximate"] for r in results)
     categories = sorted({cat for r in results for cat in r["totals_by_category"]})
     return {
         "source_model": raw.get("model", "unknown"),
@@ -2789,6 +2803,11 @@ def compare_models(request: Request, req: CompareModelsRequest, _auth: None = De
         "window_override": req.window_override,
         "baseline_model": baseline["model"],
         "baseline_used_tokens": baseline_used,
+        # True when the lineup mixes exact and approximate tokenizers, so the
+        # cross-fidelity deltas measure tokenizer accuracy as much as model
+        # efficiency. The UI uses this to warn and to dash the affected rows.
+        "comparison_mixes_approximate": any_approx and any_exact,
+        "approximate_models": [r["model"] for r in results if r["tokenizer_approximate"]],
         "categories": categories,
         "models": results,
     }
