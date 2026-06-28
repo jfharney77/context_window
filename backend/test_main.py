@@ -461,6 +461,53 @@ def test_load_stream_invalid_message_emits_error_event(client, tmp_path):
     assert "message[0]" in events[-1]["detail"]
 
 
+def test_load_stream_stores_ids_for_partial_retokenize(client, tmp_path):
+    """The streaming load path shares the non-streaming optimizations.
+
+    A session loaded via `/api/load_stream` must store per-message token ids so a
+    later `/api/retokenize` of a localized edit splices the changed span instead
+    of falling back to a full re-encode. Before unifying the two build paths the
+    streaming loader dropped `ids`, silently degrading this optimization for every
+    normally-loaded session.
+    """
+    base = "the quick brown fox jumps over the lazy dog. " * 20
+    state = {"model": "gpt-4", "messages": [{"role": "human", "content": base}]}
+    r = client.get("/api/load_stream", params={"path": write_state(tmp_path, state)})
+    complete = [e for e in _parse_sse(r.text) if e["type"] == "complete"][0]
+    # The streamed `complete` carries the same partial-retok stats and per-message
+    # `delta` field the blocking /api/load response does.
+    assert "partial_retokenized_messages" in complete
+    assert complete["messages"][0]["delta"] == complete["messages"][0]["tokens"]
+
+    # A localized edit reuses the surrounding ids -> partial splice, not a full
+    # re-encode. This only works because the streamed load stored `ids`.
+    new_text = base.replace("lazy dog", "sleepy cat", 1)
+    rt = client.post("/api/retokenize", json={"index": 0, "new_text": new_text}).json()
+    assert rt["partial"] is True
+    assert rt["reused_tokens"] > 0
+    tok = _cl100k()
+    assert rt["tokens"] == len(tok.encode(new_text))
+
+
+def test_load_stream_reload_counts_partial_retok(client, tmp_path):
+    """Reloading a slightly-edited file over the streaming path diffs the snapshot.
+
+    `session.prev_tokens` must be populated after a streaming load so a second
+    streaming load of the same session re-encodes only the changed span and
+    reports it in `partial_retokenized_messages`.
+    """
+    state = {"model": "gpt-4", "messages": [{"role": "human", "content": "word " * 200}]}
+    path = write_state(tmp_path, state)
+    client.get("/api/load_stream", params={"path": path})
+    # Edit the tail and reload the same session via the streaming path.
+    state["messages"][0]["content"] = "word " * 199 + "changed"
+    path = write_state(tmp_path, state)
+    r2 = client.get("/api/load_stream", params={"path": path})
+    complete = [e for e in _parse_sse(r2.text) if e["type"] == "complete"][0]
+    assert complete["partial_retokenized_messages"] == 1
+    assert complete["partial_reused_tokens"] > 0
+
+
 # --- websocket live watch --------------------------------------------------
 
 def _drain_until(ws, want_type, max_frames=10):

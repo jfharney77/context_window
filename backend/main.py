@@ -942,23 +942,37 @@ def _build_summary(raw, snapshots: "dict | None" = None) -> tuple[dict, list[dic
 _STREAM_BATCH = 50
 
 
-def _build_summary_streaming(raw, session: "Session"):
-    """Generator form of `_build_summary` for progressive loading.
+def _build_summary_gen(
+    raw,
+    session: "Session",
+    *,
+    batch_size: int = _STREAM_BATCH,
+) -> "Generator[dict, None, None]":
+    """Validate + tokenize a parsed state.json, yielding SSE-style progress events.
 
-    Validates the whole file up front (same contract as `_build_summary`, so a
-    malformed entry still yields a clean 400 before any work), then yields the
-    identical per-message entries in batches alongside running totals, and
-    finally commits the result to the singleton state and yields the complete
-    summary. Each yielded value is a plain dict ready to be SSE-framed:
+    This is the single tokenization path shared by the blocking and streaming
+    loaders. Its per-message loop is identical to `_build_summary` — same message
+    cache, same `partial_retokenize` reuse on edited estimated messages, same
+    per-position `ids` carried on every `full_messages` entry, and the same
+    `session.prev_tokens` snapshot published for the next reload to diff against —
+    so the streaming path gets exactly the optimizations the non-streaming path
+    has. The only difference is that work is emitted incrementally:
 
     - ``{type: "start", model, timestamp, tools, context_window_tokens,
        total_messages, tokenizer, tokenizer_approximate}`` — metadata, emitted
        before any tokenizing so the UI can render the shell immediately.
     - ``{type: "progress", processed, total, used_tokens, totals_by_category,
-       messages}`` — one per batch; ``messages`` is just that batch's entries.
+       messages}`` — one per ``batch_size`` messages; ``messages`` is just that
+       batch's entries.
     - ``{type: "complete", <full summary>}`` — the same payload `/api/load`
-      returns; emitted only after the singleton state is committed so the
-      drill-down endpoints work immediately afterwards.
+      returns (including the ``delta`` field on messages and the partial-retok
+      stats); emitted only after the session state and snapshot are committed so
+      the drill-down/`/api/retokenize` endpoints work immediately afterwards.
+
+    Validation runs up front (same contract as `_build_summary`, so a malformed
+    entry still raises a clean 400 before any event is yielded). Non-streaming
+    callers (`_ingest_state`) drive this to ``StopIteration`` and use only the
+    final ``complete`` event; streaming callers emit every event as SSE.
     """
     if not isinstance(raw, dict):
         raise HTTPException(400, f"state.json must be a JSON object, got {type(raw).__name__}")
@@ -989,13 +1003,57 @@ def _build_summary_streaming(raw, session: "Session"):
     estimated_count = 0
     estimated_tokens = 0
     estimated_indices: list[int] = []
+    # Partial-retokenization bookkeeping — read the previous build's snapshot from
+    # the session's store and publish a fresh one for the next reload to diff.
+    store = session.prev_tokens
+    prev_snapshot = store.get(tok.name, [])
+    next_snapshot: "list[tuple[str, list[int]]]" = []
+    retok_partial = 0   # messages re-encoded by changed-span only
+    retok_reused = 0    # tokens carried over verbatim across those edits
     batch: list[dict] = []
+
     for i, msg in enumerate(msgs):
-        text = message_text(msg)
-        auth = authoritative_tokens(msg)
-        estimated = auth is None
-        n = auth if auth is not None else count_tokens(text, tok)
-        cat = categorize(msg)
+        h = _msg_hash(msg, tok.name)
+        cached = _MSG_CACHE.get(h)
+        if cached is not None:
+            # Reuse cached tokenization; only update positional fields.
+            text = cached["text"]
+            n = cached["tokens"]
+            cat = cached["category"]
+            estimated = cached["estimated"]
+            ids = cached.get("ids")
+        else:
+            text = message_text(msg)
+            auth = authoritative_tokens(msg)
+            estimated = auth is None
+            cat = categorize(msg)
+            ids = None
+            if not estimated:
+                n = auth
+            else:
+                # Estimated count: if this position changed since the last build,
+                # re-encode only the edited span; otherwise encode fresh (and
+                # seed the snapshot so a later edit here can be partial).
+                prev = prev_snapshot[i] if i < len(prev_snapshot) else None
+                if prev is not None and prev[0] != text and prev[1]:
+                    ids, st = partial_retokenize(prev[0], prev[1], text, tok)
+                    if not st["fell_back"]:
+                        retok_partial += 1
+                        retok_reused += st["reused"]
+                else:
+                    ids = list(tok.encode(text))
+                n = len(ids)
+            entry_cached = {
+                "tokens": n, "category": cat, "text": text,
+                "preview": text[:200], "char_count": len(text),
+                "estimated": estimated, "ids": ids,
+            }
+            if len(_MSG_CACHE) >= _MSG_CACHE_MAX:
+                evict = list(_MSG_CACHE)[: _MSG_CACHE_MAX // 4]
+                for k in evict:
+                    del _MSG_CACHE[k]
+            _MSG_CACHE[h] = entry_cached
+        next_snapshot.append((text, ids if isinstance(ids, list) else []))
         if estimated:
             estimated_count += 1
             estimated_tokens += n
@@ -1010,15 +1068,20 @@ def _build_summary_streaming(raw, session: "Session"):
             "tokens": n,
             "estimated": estimated,
             "start": running,
+            "delta": n,  # tokens this message adds (for delta chip in UI)
             "preview": text[:200],
             "char_count": len(text),
             "created_at": msg.get("created_at"),
         }
         running += n
-        full_messages.append({**entry, "text": text})
+        # Carry the token ids (when we have them) on the full entry so the
+        # drill-down and `/api/retokenize` endpoints can splice edits against the
+        # existing encoding instead of re-encoding the whole message.
+        full_messages.append({**entry, "text": text,
+                              "ids": ids if isinstance(ids, list) else None})
         summaries.append(entry)
         batch.append(entry)
-        if len(batch) >= _STREAM_BATCH or i == total - 1:
+        if len(batch) >= batch_size or i == total - 1:
             yield {
                 "type": "progress",
                 "processed": i + 1,
@@ -1029,6 +1092,7 @@ def _build_summary_streaming(raw, session: "Session"):
             }
             batch = []
 
+    store[tok.name] = next_snapshot
     summary = {
         "model": raw.get("model", "unknown"),
         "timestamp": raw.get("timestamp"),
@@ -1046,11 +1110,12 @@ def _build_summary_streaming(raw, session: "Session"):
         "estimated_token_count": estimated_tokens,
         "estimated_token_fraction": round(estimated_tokens / running, 4) if running else 0,
         "estimated_message_indices": estimated_indices[:50],
+        "partial_retokenized_messages": retok_partial,
+        "partial_reused_tokens": retok_reused,
         "messages": summaries,
     }
-    _warn_missing_token_counts(summary, source="stream", session=session)
     # Commit to the session (like `_ingest_state`) only after a clean pass, so
-    # per-token drill-down works on the just-streamed conversation.
+    # per-token drill-down works on the just-loaded conversation.
     session.state, session.messages, session.tok = raw, full_messages, tok
     yield {"type": "complete", **summary}
 
@@ -1086,13 +1151,16 @@ def _ingest_state(raw, session: "Session") -> dict:
 
     Shared by the path-based (`/api/load`) and content-based (`/api/load_content`,
     used by the browser file upload) entry points so both behave identically.
-    Thin wrapper over `_build_summary` that commits the result to ``session`` —
-    the per-client state the drill-down endpoints read.
+    Drives `_build_summary_gen` — the same generator `/api/load_stream` streams —
+    to completion, discarding the intermediate ``start``/``progress`` events and
+    using only the final ``complete`` payload. The generator commits the result
+    to ``session`` (state, messages, tok, and the prev_tokens snapshot) before it
+    yields ``complete``, so the drill-down endpoints read consistent state.
     """
-    summary, full_messages, tok = _build_summary(raw, session.prev_tokens)
-    session.state, session.messages, session.tok = raw, full_messages, tok
-    _warn_missing_token_counts(summary, source="load", session=session)
-    return summary
+    for event in _build_summary_gen(raw, session):
+        if event["type"] == "complete":
+            _warn_missing_token_counts(event, source="load", session=session)
+            return {k: v for k, v in event.items() if k != "type"}
 
 
 @app.get("/api/health")
@@ -1317,7 +1385,7 @@ async def load_stream(path: str, session: str | None = None, _auth: None = Depen
 
     Same pipeline and result as `/api/load`, but instead of blocking until the
     whole file is tokenized it streams ``start``/``progress``/``complete`` events
-    (see `_build_summary_streaming`) so the UI can fill the context bar as the
+    (see `_build_summary_gen`) so the UI can fill the context bar as the
     file is processed. On a clean pass it commits the loaded state to the same
     singleton `/api/load` uses, so per-token drill-down works afterwards. Errors
     (missing file, bad JSON, schema) are delivered as an in-stream
@@ -1341,7 +1409,9 @@ async def load_stream(path: str, session: str | None = None, _auth: None = Depen
             return
         raw["_loaded_path"] = str(target)
         try:
-            for event in _build_summary_streaming(raw, sess):
+            for event in _build_summary_gen(raw, sess):
+                if event["type"] == "complete":
+                    _warn_missing_token_counts(event, source="stream", session=sess)
                 yield _sse(event)
                 # Yield control between batches so a huge file doesn't starve the
                 # event loop (and the bytes flush incrementally to the browser).

@@ -3196,3 +3196,44 @@ the deck into a video use the sibling `slides2video` project as noted in
 **Note:** `python3` execution requires approval in this sandbox and the .pptx
 was not generated automatically. Run `python3 build_deck.py` from the project
 root to produce the file.
+
+---
+
+## CRITIQUE_SPEC.md — unify the streaming and non-streaming load paths
+
+**Criticism addressed:** the default UI load path (`/api/load_stream` →
+`_build_summary_streaming`) was a 110-line reimplementation of `_build_summary`
+that silently dropped three inter-dependent optimizations — per-message token
+`ids`, the `partial_retokenize` changed-span reuse, and the
+`session.prev_tokens` snapshot — degrading every normally-loaded session and
+creating a maintenance hazard with no test keeping the two functions in sync.
+
+**Change:** converted `_build_summary` into a generator, `_build_summary_gen`
+(`backend/main.py`), that runs the *identical* tokenization loop (message cache,
+`partial_retokenize`, `ids` on every `full_messages` entry, `prev_tokens`
+snapshot) while yielding `start` / `progress` (per `_STREAM_BATCH`) / `complete`
+events and committing to the session before `complete`.
+
+- `_ingest_state` now drives the generator to its `complete` event and returns
+  that payload (used by `/api/load` and `/api/load_content`).
+- `/api/load_stream` drives the same generator and SSE-frames each event,
+  preserving the in-stream `error` event and the `source="stream"` missing-count
+  warning.
+- `_build_summary_streaming` was deleted. `_build_summary` (non-generator) is
+  kept for the live watcher / diff endpoints that pass a throwaway snapshot store.
+
+**Result:** the streaming `complete` payload is now identical to `/api/load`
+(including the `delta` field and the `partial_retokenized_messages` /
+`partial_reused_tokens` stats); a streamed load stores `ids`, so
+`/api/retokenize` splices edits instead of full re-encoding; and a second
+streamed load of an edited file diffs against the populated snapshot.
+
+**Tests added** (`backend/test_main.py`):
+`test_load_stream_stores_ids_for_partial_retokenize` (round-trip through
+`/api/load_stream` then `/api/retokenize` asserting `"partial": true`) and
+`test_load_stream_reload_counts_partial_retok` (a second streamed load reports
+`partial_retokenized_messages == 1`).
+
+**Note:** `python`/`pytest` execution is blocked in this sandbox, so the new
+tests were written to match existing conventions but not run here; execute
+`cd backend && python -m pytest -v` to verify.
