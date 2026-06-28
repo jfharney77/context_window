@@ -252,6 +252,18 @@ token the endpoint returns `501` and the button reports it's not set up.
 - `GET /metrics` — Prometheus metrics for the backend.
 - CI is configured in `.gitlab-ci.yml`; backend tests live in `backend/test_main.py`.
 
+### File access scope (`ALLOWED_PATHS`)
+
+`POST /api/load` reads a server-side `state.json`. The `ALLOWED_PATHS` environment
+variable controls which directories the loader may read from; any path outside them is
+rejected with `403`. It **defaults to the `context_window/` project directory**, so a
+default deployment can only read this project's own files (sample states, `logs/`,
+states you place here) — not sibling projects. Set `ALLOWED_PATHS` to a comma-separated
+list of directories to broaden it (e.g. `ALLOWED_PATHS=/home/john/fable5` for the whole
+workspace); whatever you list becomes readable through the loader. The effective
+allowlist is logged at startup. The dev script binds to `127.0.0.1` by default — set
+`HOST=0.0.0.0` to expose it on the LAN deliberately.
+
 ---
 
 ## 14. API reference (summary)

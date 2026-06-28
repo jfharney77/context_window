@@ -94,6 +94,25 @@ Gists are created secret (unlisted) by default; pass `{"public": true}` for a pu
 one. Without a token configured the endpoint returns `501` and the button reports
 that it's not set up.
 
+## File access scope
+
+`POST /api/load` reads a `state.json` from a server-side path. To keep that from
+becoming an arbitrary file read, the loader only opens files inside the directories
+named by the `ALLOWED_PATHS` environment variable.
+
+- **Default:** the `context_window/` project directory — so out of the box only this
+  project's own files (its `sample_state.json`, `logs/`, any states you drop in here)
+  are readable. A path inside a sibling project is rejected with `403`.
+- **Broadening it:** set `ALLOWED_PATHS` to a comma-separated list of directories to
+  permit loading from elsewhere (e.g. `ALLOWED_PATHS=/home/john/fable5` restores
+  workspace-wide read). Whatever trees you list become readable through the loader, so
+  scope it to what you actually need.
+
+The effective allowlist is logged at startup so you can see exactly what is readable.
+
+The dev script (`scripts/start_backend.sh`) binds the backend to `127.0.0.1` by
+default; set `HOST=0.0.0.0` only when you deliberately want it reachable on the LAN.
+
 ## Compaction preview
 
 After loading a state, the **Compaction preview** panel simulates what a context

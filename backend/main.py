@@ -82,7 +82,11 @@ _ALLOWED_PATHS: list[Path] = [
     Path(p).resolve()
     for p in os.environ.get(
         "ALLOWED_PATHS",
-        str(Path(__file__).resolve().parent.parent.parent),  # fable5 root
+        # Default to this project's own directory (context_window/) so a default
+        # deployment can only read its own sample states / logs / user-placed
+        # files — NOT sibling projects under the fable5 workspace root. Operators
+        # who need to load states from elsewhere opt in by setting ALLOWED_PATHS.
+        str(Path(__file__).resolve().parent.parent),  # context_window project root
     ).split(",")
     if p.strip()
 ]
@@ -300,6 +304,15 @@ def resolve_tokenizer(model: str) -> "Tokenizer":
 
 
 app = FastAPI(title="Context Visualizer")
+
+
+@app.on_event("startup")
+def _log_allowed_paths() -> None:
+    """Log the effective file-read scope so an operator can see exactly which
+    directories the loader may read (whether broadened via ALLOWED_PATHS or left
+    at the project-directory default)."""
+    scope = ", ".join(str(p) for p in _ALLOWED_PATHS) or "(none)"
+    audit_log.info("File loader allowed paths (ALLOWED_PATHS scope): %s", scope)
 
 app.add_middleware(
     CORSMiddleware,

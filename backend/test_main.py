@@ -1971,3 +1971,53 @@ def test_session_ping_reports_load_state_and_recreates_evicted(client, tmp_path)
     client.delete("/api/session/s-ping")
     p2 = client.get("/api/session/ping", headers={"X-Session-Id": "s-ping"})
     assert p2.json()["state_loaded"] is False
+
+
+# --- file access scope (ALLOWED_PATHS) ------------------------------------
+
+from pathlib import Path as _Path
+
+_PROJECT_ROOT = _Path(main.__file__).resolve().parent.parent  # context_window/
+
+
+def test_default_allowlist_is_project_root_not_workspace():
+    """Out of the box the loader is scoped to the context_window project dir,
+    not the fable5 workspace parent (CRITIQUE_SPEC_3: least privilege)."""
+    # The fixture appends tmp_path; the project root is the standing default.
+    assert _PROJECT_ROOT in main._ALLOWED_PATHS
+    assert _PROJECT_ROOT.parent not in main._ALLOWED_PATHS
+
+
+def test_sibling_project_path_rejected_under_default_allowlist(client):
+    """A path inside a sibling project (../<other>/report.json) is a 403 under
+    the default allowlist — it is outside the context_window tree."""
+    sibling = str(_PROJECT_ROOT.parent / "key_manager" / "report.json")
+    r = client.post("/api/load", json={"path": sibling})
+    assert r.status_code == 403
+
+
+def test_project_local_sample_state_is_allowed(client):
+    """The project's own sample_state.json resolves within the default scope.
+
+    It loads (200) when present; a missing file is a 4xx that is *not* the 403
+    scope rejection — i.e. it passed the allowlist check."""
+    sample = _PROJECT_ROOT / "sample_state.json"
+    r = client.post("/api/load", json={"path": str(sample)})
+    if sample.exists():
+        assert r.status_code == 200
+    else:
+        assert r.status_code != 403
+
+
+def test_explicit_allowed_paths_opt_in_widens_scope(client):
+    """Adding the workspace root to ALLOWED_PATHS restores the broad behaviour
+    (explicit opt-in), proving the default is the only thing that narrowed."""
+    workspace = _PROJECT_ROOT.parent
+    main._ALLOWED_PATHS.append(workspace)
+    try:
+        sibling = str(workspace / "key_manager" / "report.json")
+        # Now inside an allowed tree, so it is no longer a scope rejection.
+        r = client.post("/api/load", json={"path": sibling})
+        assert r.status_code != 403
+    finally:
+        main._ALLOWED_PATHS.remove(workspace)

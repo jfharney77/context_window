@@ -3294,3 +3294,34 @@ streamed load of an edited file diffs against the populated snapshot.
 **Note:** `python`/`pytest` execution is blocked in this sandbox, so the new
 tests were written to match existing conventions but not run here; execute
 `cd backend && python -m pytest -v` to verify.
+
+---
+
+## CRITIQUE_SPEC_3 — narrow file-read scope to the project directory
+
+Addressed the least-privilege defect where the `ALLOWED_PATHS` default seeded
+the loader with the entire `fable5` workspace root, turning `/api/load` into a
+cross-project JSON read of any sibling project.
+
+- **`backend/main.py`** — default `ALLOWED_PATHS` narrowed from the fable5 root
+  (`parent.parent.parent`) to the `context_window/` project root
+  (`parent.parent`). Out of the box only this project's own files (sample state,
+  `logs/`, user-placed states) are readable; loading from elsewhere now requires
+  setting `ALLOWED_PATHS` explicitly. The traversal-checking logic in
+  `_validate_path` is unchanged (it was already correct).
+- **`backend/main.py`** — added a `startup` event that logs the resolved
+  `_ALLOWED_PATHS` via `audit_log.info`, so an operator can see the effective
+  read scope.
+- **`scripts/start_backend.sh`** — backend now binds `127.0.0.1` by default;
+  `HOST=0.0.0.0` (and optional `PORT`) is the explicit opt-in to expose it on the
+  LAN, so a file-reading dev tool isn't remotely reachable by accident.
+- **`README.md` / `MANUAL.md`** — documented the `ALLOWED_PATHS` scope (default =
+  project dir, broaden explicitly) and the localhost-by-default binding.
+- **`backend/test_main.py`** — added tests asserting the default allowlist is the
+  project root (not the workspace parent), a sibling-project path returns 403,
+  the project's `sample_state.json` is permitted, and an explicit `ALLOWED_PATHS`
+  opt-in re-widens the scope.
+
+**Note:** `python`/`pytest` execution is blocked in this sandbox, so the new
+tests follow existing conventions but were not run here; execute
+`cd backend && python -m pytest -v` to verify.

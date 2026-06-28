@@ -32,5 +32,9 @@ if [ -f .env.example ] && [ ! -f .env ]; then
   echo "Copied .env.example -> .env  (review it before relying on it)"
 fi
 
-echo "Starting FastAPI on http://localhost:8000 ..."
-exec uvicorn main:app --reload --host 0.0.0.0 --port 8000
+# Bind to localhost by default; a file-reading dev tool should not be
+# LAN-reachable by accident. Set HOST=0.0.0.0 to deliberately expose it.
+HOST="${HOST:-127.0.0.1}"
+PORT="${PORT:-8000}"
+echo "Starting FastAPI on http://${HOST}:${PORT} ..."
+exec uvicorn main:app --reload --host "$HOST" --port "$PORT"
