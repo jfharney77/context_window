@@ -31,6 +31,19 @@ def _allow_tmp_paths(tmp_path):
                 main.app.state.limiter._limiter.reset()
             except Exception:
                 pass
+    # Reset the process-global caches and per-session state so one test never
+    # observes another's leftovers. `_MSG_CACHE` in particular is keyed only by
+    # (message content, tokenizer) -- without this, a test that loads some text
+    # warms the cache, and a later test reloading an *edited* copy of that same
+    # text hits the cache-hit branch in `_build_summary` and so never reaches the
+    # partial-retokenization counting, mis-reporting `partial_retokenized_messages`
+    # as 0. The default Session is recreated so its `prev_tokens` snapshot store
+    # also starts clean each test.
+    main._MSG_CACHE.clear()
+    main._TOKEN_COUNT_CACHE.clear()
+    main._watch_sessions.clear()
+    main._SESSIONS.clear()
+    main._SESSIONS[main.DEFAULT_SESSION_ID] = main.Session(id=main.DEFAULT_SESSION_ID)
     yield
     main._ALLOWED_PATHS.pop()
 

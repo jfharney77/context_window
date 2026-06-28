@@ -3325,3 +3325,34 @@ cross-project JSON read of any sibling project.
 **Note:** `python`/`pytest` execution is blocked in this sandbox, so the new
 tests follow existing conventions but were not run here; execute
 `cd backend && python -m pytest -v` to verify.
+
+## Test-isolation fix: partial-retok reload count polluted by global `_MSG_CACHE`
+
+`test_main.py::test_build_summary_counts_partial_retok_on_reload` failed only in
+the full suite ("1 failed, 125 passed"), but passed when run alone — a classic
+state-pollution bug introduced by the recent CRITIQUE_SPEC work.
+
+**Root cause.** `_build_summary` (`backend/main.py`) keys the process-global
+`_MSG_CACHE` solely on `(message content, tokenizer name)`. An earlier test,
+`test_load_stream_seeds_session_partial_retok_snapshot`, loads the *exact* same
+content the failing test uses (`"word " * 200`, then `"word " * 199 + "changed"`,
+model `gpt-4`) and warms `_MSG_CACHE` with both. When the later test reloads its
+edited message, the lookup hits the cache-hit branch and returns the cached
+tokenization without ever reaching the partial-retokenization counting path — so
+`partial_retokenized_messages` came back `0` instead of `1`. The persistent
+default `Session` (its `prev_tokens` snapshot store) compounded the cross-test
+leakage. None of this is a production bug (the cache result is identical); it is
+purely that tests share one process and one set of module globals.
+
+**Fix.** Extended the existing `autouse` `_allow_tmp_paths` fixture in
+`backend/test_main.py` to reset the shared globals before every test:
+`_MSG_CACHE`, `_TOKEN_COUNT_CACHE`, and `_watch_sessions` are cleared, and
+`_SESSIONS` is reset to a fresh default `Session`. The failing test is unchanged
+(not skipped, weakened, or reordered); several tests already cleared these caches
+ad hoc, so the fixture just makes that isolation universal and removes the
+ordering dependency.
+
+**Note:** `python`/`pytest` execution is blocked in this sandbox, so the fix was
+verified by code analysis (confirmed the exact cache collision between the two
+tests' identical inputs) rather than by running the suite here. Execute
+`cd backend && .venv/bin/python -m pytest -q` to confirm `126 passed`.
