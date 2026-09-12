@@ -112,6 +112,18 @@ audit_log = logging.getLogger("context_window.audit")
 # so operators can route/filter these "the numbers may be off" alerts on their own.
 load_log = logging.getLogger("context_window.load")
 
+# Neither uvicorn nor pytest configures the root logger, so without a handler of
+# our own these INFO lines (the startup file-access scope in particular) would go
+# nowhere — an operator would have no way to see what the loader may read. Attach
+# one stream handler once, and only if nothing upstream has already configured
+# logging, so a deployment that sets up its own handlers isn't double-logged.
+for _lg in (audit_log, load_log):
+    if not _lg.handlers and not logging.getLogger().handlers:
+        _h = logging.StreamHandler()
+        _h.setFormatter(logging.Formatter("%(levelname)s:     %(name)s %(message)s"))
+        _lg.addHandler(_h)
+    _lg.setLevel(logging.INFO)
+
 try:
     import tiktoken
     _enc = tiktoken.get_encoding("cl100k_base")
