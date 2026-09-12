@@ -11,6 +11,7 @@ import TrimToFit from './components/TrimToFit'
 import TokenVelocity from './components/TokenVelocity'
 import TimestampTimeline from './components/TimestampTimeline'
 import TimelineScrubber from './components/TimelineScrubber'
+import SnapshotScrubber from './components/SnapshotScrubber'
 import RoleThemePicker from './components/RoleThemePicker'
 import ReplayControls from './components/ReplayControls'
 import RedactorPanel, { useRedactor } from './components/RedactorPanel'
@@ -1269,6 +1270,9 @@ export default function Viewer({
             <TimestampTimeline messages={displayState.messages} selected={selected} onSelect={select} roleTheme={roleTheme} />
 
             <TimelineScrubber messages={displayMessages} selected={selected} onSelect={select} roleTheme={roleTheme} />
+
+            {/* Only renders when the export carries more than one snapshot. */}
+            <SnapshotScrubber state={state} roleTheme={roleTheme} />
 
             <ContextBar
               state={displayState}

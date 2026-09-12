@@ -4803,3 +4803,102 @@ button.primary:hover {
 .swatch-hatched {
   border: 1px dashed rgba(255, 255, 255, 0.6);
 }
+
+/* Two-run comparison: shared-scale bars + message-level diff (improvement 4). */
+.diff-scale-note { margin: 0 0 0.4rem; }
+.diff-bar-window { opacity: 0.7; }
+.diff-out-of-window {
+  background: repeating-linear-gradient(
+    45deg, rgba(255, 255, 255, 0.06) 0 6px, rgba(0, 0, 0, 0) 6px 12px
+  );
+  border-left: 1px solid rgba(255, 255, 255, 0.25);
+}
+.mdiff { margin-top: 1rem; }
+.mdiff-head { display: flex; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; }
+.mdiff-head h3 { margin: 0; }
+.mdiff-counts { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+.mdiff-chip {
+  padding: 0.1rem 0.4rem;
+  border-radius: 3px;
+  font-size: 0.8rem;
+}
+.mdiff-chip.mdiff-added { background: rgba(16, 185, 129, 0.18); color: #10b981; }
+.mdiff-chip.mdiff-removed { background: rgba(239, 68, 68, 0.18); color: #ef4444; }
+.mdiff-chip.mdiff-changed { background: rgba(245, 158, 11, 0.18); color: #f59e0b; }
+.mdiff-chip.mdiff-equal { background: rgba(107, 114, 128, 0.18); color: #9ca3af; }
+.mdiff-cats { margin: 0.6rem 0; font-size: 0.85rem; }
+.mdiff-cat-row {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr 1fr;
+  gap: 0.5rem;
+  padding: 0.15rem 0;
+}
+.mdiff-cat-head { opacity: 0.7; border-bottom: 1px solid rgba(255, 255, 255, 0.12); }
+.mdiff-toggle { display: block; margin: 0.5rem 0; font-size: 0.85rem; }
+.mdiff-list { list-style: none; margin: 0; padding: 0; max-height: 26rem; overflow-y: auto; }
+.mdiff-row {
+  display: grid;
+  grid-template-columns: 1.2rem 4.5rem 0.9rem 7rem 1fr 5rem;
+  gap: 0.4rem;
+  align-items: center;
+  padding: 0.2rem 0.3rem;
+  font-size: 0.82rem;
+  border-left: 3px solid transparent;
+}
+.mdiff-row.mdiff-added { border-left-color: #10b981; }
+.mdiff-row.mdiff-removed { border-left-color: #ef4444; }
+.mdiff-row.mdiff-changed { border-left-color: #f59e0b; }
+.mdiff-row.mdiff-equal { opacity: 0.6; }
+.mdiff-op { text-align: center; font-weight: 700; }
+.mdiff-pos, .mdiff-role { opacity: 0.8; white-space: nowrap; }
+.mdiff-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mdiff-delta { text-align: right; white-space: nowrap; }
+.mdiff-note { font-size: 0.85rem; opacity: 0.8; }
+
+/* Snapshot scrubber: compaction as an event, not an inference. */
+.snapshot-scrubber { margin: 1.2rem 0; }
+.snap-strip {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 3.5rem;
+  margin-bottom: 0.5rem;
+}
+.snap-step {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 6px;
+  height: 100%;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.04);
+  cursor: pointer;
+  display: flex;
+  align-items: flex-end;
+}
+.snap-step.active { border-color: #3b82f6; }
+.snap-step.snap-compaction { border-color: #ec4899; }
+.snap-step-fill { width: 100%; background: #3b82f6; border-radius: 1px; }
+.snap-step.snap-compaction .snap-step-fill { background: #ec4899; }
+.snap-step-mark { position: absolute; top: 1px; left: 50%; transform: translateX(-50%); font-size: 0.7rem; }
+.snap-slider-row { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.6rem; }
+.snap-slider-row input[type='range'] { flex: 1; }
+.snap-slider-label { white-space: nowrap; font-size: 0.85rem; opacity: 0.8; }
+.snap-current-head { display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap; }
+.snap-time { font-size: 0.8rem; opacity: 0.7; }
+.snap-badge {
+  padding: 0.1rem 0.4rem;
+  border-radius: 3px;
+  font-size: 0.78rem;
+  background: rgba(236, 72, 153, 0.18);
+  color: #ec4899;
+}
+.snap-bar { margin: 0.4rem 0; }
+.snap-stats, .snap-deltas {
+  display: flex;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+  font-size: 0.85rem;
+}
+.snap-deltas { margin-top: 0.3rem; }

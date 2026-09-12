@@ -2388,3 +2388,159 @@ def test_v1_fixture_is_exact_and_legacy_fixture_is_not(client):
     assert exact["counts_exact"] is True
     assert legacy["counts_exact"] is False
     assert legacy["estimated_message_count"] == legacy["message_count"]
+
+
+# --- comparing two runs (improvement 4) ---------------------------------------
+
+def _run(messages, model="gpt-4o", window=128_000, **extra):
+    return {"model": model, "context_window_tokens": window, "messages": messages, **extra}
+
+
+def _diff_runs(client, a, b):
+    return client.post("/api/diff", json={
+        "content_a": json.dumps(a), "content_b": json.dumps(b),
+        "label_a": "A", "label_b": "B",
+    })
+
+
+def test_diff_returns_a_common_window_scale_for_both_bars(client):
+    r = _diff_runs(client,
+              _run([{"role": "human", "content": "hi"}], model="qwen2.5", window=32_768),
+              _run([{"role": "human", "content": "hi"}], model="gpt-4o", window=128_000))
+    assert r.status_code == 200
+    assert r.json()["common_window_tokens"] == 128_000
+
+
+def test_message_diff_reports_added_removed_and_changed(client):
+    a = _run([
+        {"role": "system", "content": "be helpful"},
+        {"role": "human", "content": "question one"},
+        {"role": "ai", "content": "answer one"},
+    ])
+    b = _run([
+        {"role": "system", "content": "be helpful and terse"},  # changed
+        {"role": "human", "content": "question one"},           # unchanged
+        # "answer one" removed
+        {"role": "ai", "content": "answer one, revised and much longer than before"},
+        {"role": "human", "content": "question two"},           # added
+    ])
+    md = _diff_runs(client, a, b).json()["message_diff"]
+    ops = [e["op"] for e in md["entries"]]
+    assert "changed" in ops and "added" in ops and "equal" in ops
+    assert md["counts"]["changed"] >= 1
+    assert md["counts"]["added"] >= 1
+    # Every entry carries both sides' counts and a signed delta.
+    for e in md["entries"]:
+        assert e["delta"] == (e["tokens_b"] or 0) - (e["tokens_a"] or 0)
+
+
+def test_message_diff_shows_compaction_as_removals_per_category(client):
+    """"What did compaction remove" must be answerable per category."""
+    long_tool = {"role": "tool", "tool_name": "web_search", "content": "result. " * 200}
+    a = _run([
+        {"role": "system", "content": "be helpful"},
+        {"role": "human", "content": "find things"},
+        long_tool,
+        {"role": "ai", "content": "here is what I found"},
+    ])
+    b = _run([
+        {"role": "system", "content": "be helpful"},
+        {"role": "human", "content": "find things"},
+        {"role": "ai", "content": "here is what I found"},
+    ])
+    md = _diff_runs(client, a, b).json()["message_diff"]
+    assert md["counts"]["removed"] == 1
+    assert md["by_category"]["tool_result"]["removed"] > 0
+    assert md["by_category"]["tool_result"]["net"] < 0
+    removed = [e for e in md["entries"] if e["op"] == "removed"][0]
+    assert removed["category"] == "tool_result"
+    assert removed["delta"] < 0
+
+
+def test_identical_runs_diff_to_nothing(client):
+    a = _run([{"role": "human", "content": "same"}])
+    md = _diff_runs(client, a, dict(a))["message_diff"] if False else _diff_runs(client, a, dict(a)).json()["message_diff"]
+    assert md["counts"] == {"equal": 1, "added": 0, "removed": 0, "changed": 0}
+    assert md["added_tokens"] == 0 and md["removed_tokens"] == 0
+
+
+def test_a_continued_run_shows_its_shared_prefix_as_equal(client):
+    base = [{"role": "human", "content": "one"}, {"role": "ai", "content": "two"}]
+    md = _diff_runs(client, _run(base), _run(base + [{"role": "human", "content": "three"}])).json()["message_diff"]
+    assert md["counts"]["equal"] == 2
+    assert md["counts"]["added"] == 1
+    assert md["counts"]["removed"] == 0
+
+
+# --- snapshots ----------------------------------------------------------------
+
+def test_snapshots_is_empty_for_an_export_without_them(client, tmp_path):
+    load(client, tmp_path, _run([{"role": "human", "content": "hi"}]))
+    body = client.get("/api/snapshots").json()
+    assert body["count"] == 0 and body["snapshots"] == []
+
+
+def test_summary_reports_snapshot_count(client, tmp_path):
+    msgs = [{"role": "human", "content": "hi"}]
+    r = load(client, tmp_path, _run(msgs, snapshots=[
+        {"label": "one", "messages": msgs},
+        {"label": "two", "messages": msgs},
+    ]))
+    assert r.json()["snapshot_count"] == 2
+
+
+def test_snapshots_make_compaction_visible_as_an_event(client, tmp_path):
+    big = {"role": "tool", "tool_name": "web_search", "content": "result. " * 200}
+    before = [
+        {"role": "system", "content": "be helpful"},
+        {"role": "human", "content": "find things"},
+        big,
+    ]
+    after = [
+        {"role": "system", "content": "be helpful"},
+        {"role": "human", "content": "[summary of earlier turns]"},
+    ]
+    load(client, tmp_path, _run(after, snapshots=[
+        {"label": "before compaction", "event": "message", "messages": before},
+        {"label": "after compaction", "event": "compaction", "messages": after},
+    ]))
+    body = client.get("/api/snapshots").json()
+    assert body["count"] == 2
+    first, second = body["snapshots"]
+    assert first["used_delta"] == 0          # nothing to compare the first step to
+    assert second["used_delta"] < 0          # the step shed tokens
+    assert second["is_compaction"] is True
+    assert second["delta_by_category"]["tool_result"] < 0
+    assert second["message_delta"] == -1
+
+
+def test_a_step_that_sheds_tokens_is_marked_compaction_even_if_unlabelled(client, tmp_path):
+    msgs_big = [{"role": "human", "content": "word " * 200}]
+    msgs_small = [{"role": "human", "content": "word"}]
+    load(client, tmp_path, _run(msgs_small, snapshots=[
+        {"messages": msgs_big},
+        {"messages": msgs_small},
+    ]))
+    snaps = client.get("/api/snapshots").json()["snapshots"]
+    assert snaps[0]["is_compaction"] is False
+    assert snaps[1]["is_compaction"] is True
+
+
+def test_snapshot_fixture_scrubs_through_three_steps(client):
+    client.post("/api/load", json={"path": str(FIXTURES / "state-v1.json")})
+    body = client.get("/api/snapshots").json()
+    assert body["count"] == 3
+    labels = [s["label"] for s in body["snapshots"]]
+    assert labels == ["after tool result", "after compaction", "final"]
+    assert body["snapshots"][1]["is_compaction"] is True
+
+
+def test_reading_snapshots_does_not_disturb_the_loaded_state(client, tmp_path):
+    msgs = [{"role": "human", "content": "hi"}]
+    loaded = load(client, tmp_path, _run(msgs, snapshots=[
+        {"messages": msgs}, {"messages": msgs + [{"role": "ai", "content": "yo"}]},
+    ])).json()
+    client.get("/api/snapshots")
+    again = client.get("/api/message/0")
+    assert again.status_code == 200
+    assert client.get("/api/health").json()["message_count"] == loaded["message_count"]

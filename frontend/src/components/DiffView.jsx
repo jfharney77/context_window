@@ -1,8 +1,12 @@
 import { useState, useRef } from 'react'
 import { CATEGORY_META, fmt, segWidth, segBackground, ESTIMATED_HINT } from '../shared'
 
-function MiniBar({ state }) {
-    const window_ = state.context_window_tokens ?? 0
+// `scale` is the window BOTH runs are drawn against, so the two bars line up and
+// a run that used twice the context looks twice as long. It falls back to the
+// run's own window when no common scale is supplied.
+function MiniBar({ state, scale }) {
+    const window_ = scale || state.context_window_tokens || 0
+    const own = state.context_window_tokens ?? 0
     return (
         <>
             <div className="bar diff-mini-bar">
@@ -25,12 +29,23 @@ function MiniBar({ state }) {
                     style={{ width: segWidth(state.free_tokens, window_), background: CATEGORY_META.free.color }}
                     title={`Free — ${fmt(state.free_tokens)} tokens`}
                 />
+                {/* When this run's window is smaller than the shared scale, the
+                    remainder is drawn as out-of-bounds rather than as free space
+                    it doesn't have. */}
+                {own > 0 && window_ > own && (
+                    <div
+                        className="seg diff-out-of-window"
+                        style={{ width: segWidth(window_ - own, window_) }}
+                        title={`Beyond this run's ${fmt(own)}-token window`}
+                    />
+                )}
             </div>
             <div className="diff-bar-stats">
                 <span><strong>{fmt(state.used_tokens)}</strong> used</span>
                 <span className={state.pct_used > 80 ? 'diff-pct-hot' : ''}><strong>{state.pct_used}%</strong></span>
                 <span><strong>{fmt(state.free_tokens)}</strong> free</span>
                 <span>{state.messages?.length ?? 0} msgs</span>
+                <span className="diff-bar-window">window {fmt(own)}</span>
             </div>
         </>
     )
@@ -88,6 +103,106 @@ function SystemPromptDiff({ spd }) {
                         )
                     )}
                 </pre>
+            )}
+        </div>
+    )
+}
+
+const OP_META = {
+    added: { sign: '+', label: 'added', cls: 'mdiff-added' },
+    removed: { sign: '−', label: 'removed', cls: 'mdiff-removed' },
+    changed: { sign: '~', label: 'changed', cls: 'mdiff-changed' },
+    equal: { sign: '=', label: 'unchanged', cls: 'mdiff-equal' },
+}
+
+// Message-level diff: which turns A and B do and don't share, and what each
+// difference cost. Unchanged turns are collapsed by default — in a run that just
+// continued, they are almost everything, and they are not what the question is.
+function MessageDiff({ md }) {
+    const [showEqual, setShowEqual] = useState(false)
+    if (!md) return null
+    const rows = md.entries.filter((e) => showEqual || e.op !== 'equal')
+    const cats = Object.entries(md.by_category)
+
+    return (
+        <div className="mdiff">
+            <div className="mdiff-head">
+                <h3>Message diff (A → B)</h3>
+                <div className="mdiff-counts">
+                    <span className="mdiff-chip mdiff-added">+{md.counts.added} added</span>
+                    <span className="mdiff-chip mdiff-removed">−{md.counts.removed} removed</span>
+                    <span className="mdiff-chip mdiff-changed">~{md.counts.changed} changed</span>
+                    <span className="mdiff-chip mdiff-equal">={md.counts.equal} unchanged</span>
+                </div>
+            </div>
+
+            {cats.length > 0 && (
+                <div className="mdiff-cats">
+                    <div className="mdiff-cat-row mdiff-cat-head">
+                        <span>Category</span><span>Added</span><span>Removed</span><span>Net</span>
+                    </div>
+                    {cats.map(([cat, c]) => (
+                        <div key={cat} className="mdiff-cat-row">
+                            <span>
+                                <span
+                                    className="swatch"
+                                    style={{ background: CATEGORY_META[cat]?.color ?? '#6b7280' }}
+                                />
+                                {CATEGORY_META[cat]?.label ?? cat}
+                            </span>
+                            <span className={c.added ? 'delta-pos' : ''}>+{fmt(c.added)}</span>
+                            <span className={c.removed ? 'delta-neg' : ''}>−{fmt(c.removed)}</span>
+                            <span className={c.net > 0 ? 'delta-pos' : c.net < 0 ? 'delta-neg' : ''}>
+                                {c.net > 0 ? '+' : ''}{fmt(c.net)}
+                            </span>
+                        </div>
+                    ))}
+                </div>
+            )}
+
+            <label className="mdiff-toggle">
+                <input
+                    type="checkbox"
+                    checked={showEqual}
+                    onChange={(e) => setShowEqual(e.target.checked)}
+                />{' '}
+                Show unchanged messages ({md.counts.equal})
+            </label>
+
+            {rows.length === 0 ? (
+                <p className="mdiff-note">
+                    {md.counts.equal > 0
+                        ? 'The two runs hold exactly the same messages.'
+                        : 'Both runs are empty.'}
+                </p>
+            ) : (
+                <ul className="mdiff-list">
+                    {rows.map((e, i) => {
+                        const meta = OP_META[e.op]
+                        return (
+                            <li key={i} className={`mdiff-row ${meta.cls}`}>
+                                <span className="mdiff-op" title={meta.label}>{meta.sign}</span>
+                                <span className="mdiff-pos">
+                                    {e.index_a ?? '—'}→{e.index_b ?? '—'}
+                                </span>
+                                <span
+                                    className="swatch"
+                                    style={{ background: CATEGORY_META[e.category]?.color ?? '#6b7280' }}
+                                />
+                                <span className="mdiff-role">
+                                    {e.role}{e.tool_name ? ` (${e.tool_name})` : ''}
+                                </span>
+                                <span className="mdiff-preview" title={e.preview}>{e.preview}</span>
+                                <span
+                                    className={`mdiff-delta ${e.delta > 0 ? 'delta-pos' : e.delta < 0 ? 'delta-neg' : ''}`}
+                                    title={`A: ${fmt(e.tokens_a ?? 0)} tok → B: ${fmt(e.tokens_b ?? 0)} tok`}
+                                >
+                                    {e.delta > 0 ? '+' : ''}{fmt(e.delta)}
+                                </span>
+                            </li>
+                        )
+                    })}
+                </ul>
             )}
         </div>
     )
@@ -213,6 +328,13 @@ export default function DiffView() {
             {diff && (
                 <div className="diff-result">
                     {/* Stacked context bars */}
+                    {diff.common_window_tokens ? (
+                        <p className="hint diff-scale-note">
+                            Both bars are drawn against a common scale of{' '}
+                            <strong>{fmt(diff.common_window_tokens)}</strong> tokens, so their
+                            lengths are directly comparable.
+                        </p>
+                    ) : null}
                     <div className="diff-bars">
                         {[diff.a, diff.b].map((s) => (
                             <div key={s.label} className="diff-bar-panel">
@@ -222,10 +344,13 @@ export default function DiffView() {
                                     <span className="k" style={{ marginLeft: 14 }}>Tokenizer</span>
                                     <span className={s.tokenizer_approximate ? 'approx' : ''}>{s.tokenizer}</span>
                                 </div>
-                                <MiniBar state={s} />
+                                <MiniBar state={s} scale={diff.common_window_tokens} />
                             </div>
                         ))}
                     </div>
+
+                    {/* Message-level diff: added / removed / changed */}
+                    <MessageDiff md={diff.message_diff} />
 
                     {/* System-prompt word-level diff */}
                     {diff.system_prompt_diff && <SystemPromptDiff spd={diff.system_prompt_diff} />}

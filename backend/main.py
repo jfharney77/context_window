@@ -2702,6 +2702,117 @@ def _system_prompt_diff(text_a: str, text_b: str, tok: "Tokenizer") -> dict:
     }
 
 
+def _diff_entry(side: str, summary: dict, i: int) -> dict:
+    """Pull the presentation fields for one side's message out of its summary."""
+    m = summary["messages"][i]
+    return {
+        f"index_{side}": m["index"],
+        "role": m["role"],
+        "category": m["category"],
+        "tool_name": m.get("tool_name"),
+        f"tokens_{side}": m["tokens"],
+        "preview": m["preview"],
+        f"estimated_{side}": m.get("estimated", False),
+    }
+
+
+def _message_diff(raw_a: dict, raw_b: dict, sum_a: dict, sum_b: dict) -> dict:
+    """Align two runs message by message and report what changed and what it cost.
+
+    Messages are matched on identity (role + content + tool calls), so a run that
+    simply continued shows its shared prefix as ``equal`` and only the new turns
+    as ``added`` — and a compaction shows the replaced turns as ``removed`` with
+    the summary that replaced them as ``added``. A replaced pair whose roles match
+    is reported as ``changed`` (with both token counts and the delta) rather than
+    as an unrelated removal and addition, because that is what editing a prompt
+    or a tool result actually looks like.
+
+    ``by_category`` totals the added and removed tokens per category, so "what did
+    compaction remove" is answerable in one glance rather than by subtracting two
+    totals that happen to net out.
+    """
+    keys_a = [_msg_identity(m) for m in (raw_a.get("messages") or [])]
+    keys_b = [_msg_identity(m) for m in (raw_b.get("messages") or [])]
+    sm = difflib.SequenceMatcher(a=keys_a, b=keys_b, autojunk=False)
+
+    entries: list[dict] = []
+    by_cat: dict[str, dict[str, int]] = {}
+    counts = {"equal": 0, "added": 0, "removed": 0, "changed": 0}
+
+    def bump(cat: str, field: str, n: int) -> None:
+        slot = by_cat.setdefault(cat, {"added": 0, "removed": 0, "net": 0})
+        slot[field] += n
+        slot["net"] = slot["added"] - slot["removed"]
+
+    def add(i: int) -> None:
+        e = {"op": "added", "index_a": None, **_diff_entry("b", sum_b, i), "tokens_a": 0}
+        e["delta"] = e["tokens_b"]
+        entries.append(e)
+        counts["added"] += 1
+        bump(e["category"], "added", e["tokens_b"])
+
+    def remove(i: int) -> None:
+        e = {"op": "removed", "index_b": None, **_diff_entry("a", sum_a, i), "tokens_b": 0}
+        e["delta"] = -e["tokens_a"]
+        entries.append(e)
+        counts["removed"] += 1
+        bump(e["category"], "removed", e["tokens_a"])
+
+    def change(i: int, j: int) -> None:
+        ea = _diff_entry("a", sum_a, i)
+        eb = _diff_entry("b", sum_b, j)
+        e = {"op": "changed", **ea, **eb}
+        e["delta"] = eb["tokens_b"] - ea["tokens_a"]
+        e["preview_a"] = ea["preview"]
+        e["preview"] = eb["preview"]
+        entries.append(e)
+        counts["changed"] += 1
+        cat = eb["category"]
+        if e["delta"] > 0:
+            bump(cat, "added", e["delta"])
+        elif e["delta"] < 0:
+            bump(cat, "removed", -e["delta"])
+        else:
+            bump(cat, "added", 0)
+
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op == "equal":
+            for off in range(i2 - i1):
+                ea = _diff_entry("a", sum_a, i1 + off)
+                eb = _diff_entry("b", sum_b, j1 + off)
+                entries.append({"op": "equal", **ea, **eb, "delta": 0})
+                counts["equal"] += 1
+        elif op == "insert":
+            for j in range(j1, j2):
+                add(j)
+        elif op == "delete":
+            for i in range(i1, i2):
+                remove(i)
+        else:  # replace — pair positionally, and call a same-role pair a change
+            pairs = min(i2 - i1, j2 - j1)
+            paired = 0
+            for k in range(pairs):
+                i, j = i1 + k, j1 + k
+                if sum_a["messages"][i]["role"] == sum_b["messages"][j]["role"]:
+                    change(i, j)
+                    paired += 1
+                else:
+                    remove(i)
+                    add(j)
+            for i in range(i1 + pairs, i2):
+                remove(i)
+            for j in range(j1 + pairs, j2):
+                add(j)
+
+    return {
+        "entries": entries,
+        "counts": counts,
+        "by_category": by_cat,
+        "added_tokens": sum(c["added"] for c in by_cat.values()),
+        "removed_tokens": sum(c["removed"] for c in by_cat.values()),
+    }
+
+
 @app.post("/api/diff")
 @limiter.limit(RATE_LIMIT_HEAVY)
 def diff_states(request: Request, req: DiffRequest, _auth: None = Depends(_verify_api_key)):
@@ -2751,6 +2862,89 @@ def diff_states(request: Request, req: DiffRequest, _auth: None = Depends(_verif
         "delta_by_category": delta,
         "used_delta": summary_b["used_tokens"] - summary_a["used_tokens"],
         "system_prompt_diff": system_prompt_diff,
+        # Message-level alignment: what was added, removed, or changed, and what
+        # each of those cost per category.
+        "message_diff": _message_diff(raw_a, raw_b, summary_a, summary_b),
+        # The window both bars should be drawn against, so "this run overflowed
+        # and that one didn't" is visible as two bars on one scale rather than
+        # two bars each normalized to its own width.
+        "common_window_tokens": max(
+            summary_a["context_window_tokens"], summary_b["context_window_tokens"]
+        ),
+    }
+
+
+@app.get("/api/snapshots")
+def get_snapshots(session: "Session" = Depends(get_session),
+                  _auth: None = Depends(_verify_api_key)):
+    """Summarize each snapshot in the loaded export, oldest first.
+
+    An export may carry the message list as it stood at several points in the run
+    (see ``snapshots`` in the schema). Summarizing each one lets the UI offer a
+    scrubber, so an event that *removes* messages — a compaction — appears as a
+    step down in the bar rather than something to be inferred from whatever
+    survived. Each entry carries its own totals plus the deltas against the
+    previous step, which is where compaction actually shows up.
+
+    Returns ``{snapshots: [], count: 0}`` for an export with no snapshots; the UI
+    then simply doesn't offer the scrubber.
+    """
+    raw = session.state or {}
+    snaps = state_snapshots(raw)
+    out: list[dict] = []
+    prev: dict | None = None
+    for i, snap in enumerate(snaps):
+        synthetic = {
+            "schema_version": state_schema_version(raw),
+            "model": raw.get("model", ""),
+            "context_window_tokens": state_window(raw),
+            "messages": snap["messages"],
+        }
+        # Carry the export's own tokenizer metadata only when it actually set it,
+        # so the synthetic state still satisfies the schema it is validated against.
+        for key in ("tokenizer", "counts_exact"):
+            if raw.get(key) is not None:
+                synthetic[key] = raw[key]
+        # Throwaway snapshot store: these are one-shot builds and must not
+        # clobber the session's live partial-retokenization state.
+        summary, _, _ = _build_summary(synthetic)
+        entry = {
+            "index": i,
+            "label": snap.get("label") or f"Snapshot {i + 1}",
+            "timestamp": snap.get("timestamp"),
+            "event": snap.get("event") or "message",
+            "used_tokens": summary["used_tokens"],
+            "free_tokens": summary["free_tokens"],
+            "pct_used": summary["pct_used"],
+            "message_count": summary["message_count"],
+            "totals_by_category": summary["totals_by_category"],
+            "counts_exact": summary["counts_exact"],
+            "messages": summary["messages"],
+        }
+        if prev is None:
+            entry["used_delta"] = 0
+            entry["message_delta"] = 0
+            entry["delta_by_category"] = {}
+        else:
+            entry["used_delta"] = entry["used_tokens"] - prev["used_tokens"]
+            entry["message_delta"] = entry["message_count"] - prev["message_count"]
+            cats = set(entry["totals_by_category"]) | set(prev["totals_by_category"])
+            entry["delta_by_category"] = {
+                c: entry["totals_by_category"].get(c, 0) - prev["totals_by_category"].get(c, 0)
+                for c in sorted(cats)
+            }
+        # A step that sheds tokens is a compaction whether or not the exporter
+        # labelled it one; say so rather than making the user read the numbers.
+        entry["is_compaction"] = (
+            entry["event"] == "compaction" or entry["used_delta"] < 0
+        )
+        out.append(entry)
+        prev = entry
+    return {
+        "count": len(out),
+        "context_window_tokens": state_window(raw),
+        "model": raw.get("model", "unknown"),
+        "snapshots": out,
     }
 
 
