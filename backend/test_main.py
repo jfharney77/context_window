@@ -2544,3 +2544,20 @@ def test_reading_snapshots_does_not_disturb_the_loaded_state(client, tmp_path):
     again = client.get("/api/message/0")
     assert again.status_code == 200
     assert client.get("/api/health").json()["message_count"] == loaded["message_count"]
+
+
+def test_sibling_scan_is_off_when_local_paths_are(client, monkeypatch):
+    """The scan reports other projects' filenames, so it follows the same switch."""
+    monkeypatch.setattr(main, "ALLOW_LOCAL_PATHS", False)
+    body = client.get("/api/sibling_runs").json()
+    assert body["files"] == []
+    assert body["local_paths_enabled"] is False
+
+
+def test_sibling_scan_skips_directories_outside_the_root(client, tmp_path, monkeypatch):
+    outside = tmp_path / "sibling"
+    outside.mkdir()
+    (outside / "state.json").write_text(json.dumps({"model": "x", "messages": []}))
+    monkeypatch.setattr(main, "_SIBLING_SCAN", [(outside, "*.json")])
+    monkeypatch.setattr(main, "_ALLOWED_PATHS", [(tmp_path / "root").resolve()])
+    assert client.get("/api/sibling_runs").json()["files"] == []

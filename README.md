@@ -6,18 +6,27 @@ how it's divided, and the actual tokens inside any piece of it.
 Reads the `state.json` written by `cv_export.py` (see the `/langgraph-cv` skill, which
 instruments any LangGraph agent to export it).
 
+## Docs
+
+- [`MANUAL.md`](MANUAL.md) — how to use every view and endpoint.
+- [`ROADMAP.md`](ROADMAP.md) — what is still open.
+- [`CHANGELOG.md`](CHANGELOG.md) — what has shipped.
+- [`deck/`](deck/) — the explainer slide deck and its build script.
+
 ## Run
 
 ```bash
-# backend (port 8000)
+# backend (port 8000, loopback)
 cd backend && .venv/bin/uvicorn main:app --port 8000
 
 # frontend (port 5173)
 cd frontend && npm run dev
 ```
 
-Open http://localhost:5173, paste the absolute path to a `state.json`, click **Load**
-(or click **Load sample** for the bundled researcher → analyst → writer run).
+Open http://localhost:5173 and **drop a `state.json` onto the page** (or click to browse).
+The file is read in your browser and posted to the backend, which never touches a path you
+name — see [File access scope](#file-access-scope) if you want the server to open local
+files instead.
 
 ## What you see
 
@@ -49,17 +58,35 @@ via `SESSION_MAX` (default 64) and idle-evicts after `SESSION_TTL_SECONDS`
 
 ```json
 {
+  "schema_version": 1,
   "model": "qwen2.5",
   "context_window_tokens": 32768,
-  "tools": ["web_search"],
+  "tokenizer": "transformers:Qwen/Qwen2.5-7B-Instruct",
+  "counts_exact": true,
   "messages": [
-    {"role": "system", "content": "..."},
-    {"role": "human", "content": "..."},
-    {"role": "ai", "content": "...", "tool_calls": [{"name": "web_search", "args": {}}]},
-    {"role": "tool", "tool_name": "web_search", "content": "..."}
+    {"role": "system", "content": "...", "token_count": 41},
+    {"role": "human", "content": "...", "token_count": 12},
+    {"role": "ai", "content": "...", "tool_calls": [{"name": "web_search", "args": {}}], "token_count": 30},
+    {"role": "tool", "tool_name": "web_search", "content": "...", "token_count": 812}
   ]
 }
 ```
+
+The contract is versioned and checked in at `backend/schema/state-v1.json`, with one
+fixture per supported version under `backend/fixtures/`. `cv_export.py` writes the
+current version; the viewer refuses a version it can't read with a message saying which
+half to upgrade, and reads a file with no `schema_version` as v1 so older exports keep
+working.
+
+`token_count` is the exporter's exact count from the model's own tokenizer;
+`counts_exact` says whether every count in the file is measured. Messages without a
+count are estimated by the viewer and drawn **hatched**, so measured and estimated
+tokens are never confused. `context_window_tokens` is read from the file rather than
+hardcoded per model.
+
+An export may also carry `snapshots` — the message list as it stood at several points in
+the run — which turns on the snapshot scrubber, so a compaction shows up as an event
+instead of being inferred from whatever survived.
 
 ## API
 
@@ -96,22 +123,24 @@ that it's not set up.
 
 ## File access scope
 
-`POST /api/load` reads a `state.json` from a server-side path. To keep that from
-becoming an arbitrary file read, the loader only opens files inside the directories
-named by the `ALLOWED_PATHS` environment variable.
+**By default the backend does not read files off its own filesystem at all.** Drop a
+`state.json` onto the page (or use the file picker) and the browser uploads it — the
+server never touches a path you name. That is the primary and default path, and it means
+a default deployment has no file-read primitive to abuse.
 
-- **Default:** the `context_window/` project directory — so out of the box only this
-  project's own files (its `sample_state.json`, `logs/`, any states you drop in here)
-  are readable. A path inside a sibling project is rejected with `403`.
-- **Broadening it:** set `ALLOWED_PATHS` to a comma-separated list of directories to
-  permit loading from elsewhere (e.g. `ALLOWED_PATHS=/home/john/fable5` restores
-  workspace-wide read). Whatever trees you list become readable through the loader, so
-  scope it to what you actually need.
+Loading by server-side path is opt-in:
 
-The effective allowlist is logged at startup so you can see exactly what is readable.
+- Set `CV_ALLOW_LOCAL_PATHS=1` to enable it, and `CV_LOCAL_ROOT` to the single directory
+  the loader may read (comma-separated for more than one; `ALLOWED_PATHS` is accepted as
+  the legacy name). The default root is the `context_window/` project directory.
+- Every path is resolved through symlinks before it is checked, so `..` traversal, an
+  absolute path elsewhere, and a symlink inside the root pointing outside it are all
+  rejected with `403`.
+- The effective configuration is logged at startup, and `GET /api/health` reports it so
+  the UI hides the path box when the feature is off.
 
-The dev script (`scripts/start_backend.sh`) binds the backend to `127.0.0.1` by
-default; set `HOST=0.0.0.0` only when you deliberately want it reachable on the LAN.
+The backend binds `127.0.0.1` by default (both `scripts/start_backend.sh` and
+`python main.py`); set `HOST=0.0.0.0` only when you deliberately want it on the LAN.
 
 ## Compaction preview
 

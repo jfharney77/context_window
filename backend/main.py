@@ -4190,11 +4190,24 @@ def list_sibling_runs(_auth: None = Depends(_verify_api_key)):
     Returns only files that parse as valid JSON objects with a ``messages``
     key (i.e. already in Context Visualizer format). Caps at 20 files per
     directory to keep the response fast.
+
+    This reads the server's own filesystem and reports the names of files in
+    other projects, so it is gated on the same ``CV_ALLOW_LOCAL_PATHS`` switch as
+    the path loader — otherwise a default deployment would still leak a directory
+    listing — and each candidate directory must itself sit inside the configured
+    root. With the feature off it simply returns nothing, which is what the UI
+    already renders as "no sibling runs".
     """
-    files = []
+    files: list[dict] = []
+    if not ALLOW_LOCAL_PATHS:
+        return {"files": [], "count": 0, "local_paths_enabled": False}
     for dir_path, pattern in _SIBLING_SCAN:
         if not dir_path.is_dir():
             continue
+        try:
+            _validate_path(str(dir_path))
+        except HTTPException:
+            continue  # outside the configured root -- don't even list it
         candidates = sorted(dir_path.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
         for f in candidates[:20]:
             if f.name.startswith("."):

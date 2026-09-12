@@ -42,13 +42,15 @@ scripts/start_all.sh     # starts backend + frontend
 scripts/stop_all.sh      # stops both
 ```
 
-Open **http://localhost:5173**, then either:
+Open **http://localhost:5173**, then:
 
-- Paste the **absolute path** to a `state.json` and click **Load**, or
-- Click **Load sample** for the bundled researcher → analyst → writer run
-  (`sample_state.json`), or
-- Paste raw JSON content directly (load-by-content), useful when the file isn't on the
-  server's disk.
+- **Drop a `state.json` onto the page** (or click the drop zone to browse). This is the
+  default and only path in a stock install — the browser reads the file and posts its
+  contents, so the backend never opens a path you name.
+- To load from a **server-side path** instead, start the backend with
+  `CV_ALLOW_LOCAL_PATHS=1` (and `CV_LOCAL_ROOT` set to the directory holding your exports);
+  the path box, the **Load sample** button for the bundled researcher → analyst → writer
+  run (`sample_state.json`), and the sibling-run browser then appear. See §13.
 
 ---
 
@@ -56,17 +58,35 @@ Open **http://localhost:5173**, then either:
 
 ```json
 {
+  "schema_version": 1,
   "model": "qwen2.5",
   "context_window_tokens": 32768,
-  "tools": ["web_search"],
+  "tokenizer": "transformers:Qwen/Qwen2.5-7B-Instruct",
+  "counts_exact": true,
   "messages": [
-    {"role": "system", "content": "..."},
-    {"role": "human",  "content": "..."},
-    {"role": "ai",     "content": "...", "tool_calls": [{"name": "web_search", "args": {}}]},
-    {"role": "tool",   "tool_name": "web_search", "content": "..."}
+    {"role": "system", "content": "...", "token_count": 41},
+    {"role": "human", "content": "...", "token_count": 12},
+    {"role": "ai", "content": "...", "tool_calls": [{"name": "web_search", "args": {}}], "token_count": 30},
+    {"role": "tool", "tool_name": "web_search", "content": "...", "token_count": 812}
   ]
 }
 ```
+
+The contract is versioned and checked in at `backend/schema/state-v1.json`, with one
+fixture per supported version under `backend/fixtures/`. `cv_export.py` writes the
+current version; the viewer refuses a version it can't read with a message saying which
+half to upgrade, and reads a file with no `schema_version` as v1 so older exports keep
+working.
+
+`token_count` is the exporter's exact count from the model's own tokenizer;
+`counts_exact` says whether every count in the file is measured. Messages without a
+count are estimated by the viewer and drawn **hatched**, so measured and estimated
+tokens are never confused. `context_window_tokens` is read from the file rather than
+hardcoded per model.
+
+An export may also carry `snapshots` — the message list as it stood at several points in
+the run — which turns on the snapshot scrubber, so a compaction shows up as an event
+instead of being inferred from whatever survived.
 
 - `model` selects the tokenizer (see §9).
 - `context_window_tokens` sets the size of the window bar.
@@ -137,8 +157,14 @@ meaning.
 
 - **Range compare** (`POST /api/range_compare`) — compare two selected spans of the *same*
   conversation side by side.
-- **Diff** (`POST /api/diff`) — compare two `state.json` files and get a side-by-side
-  summary of how they differ.
+- **Diff** (`POST /api/diff`) — compare two `state.json` files side by side. Both window
+  bars are drawn against a **common scale** (the larger of the two windows), so their
+  lengths are directly comparable even across models; a run whose own window is smaller
+  shows the remainder as out-of-bounds rather than as free space it doesn't have.
+  Underneath, a **message diff** aligns the two runs turn by turn and marks each one
+  added, removed, changed, or unchanged, with both sides' token counts and a signed
+  delta — plus added/removed/net totals per category, which is how you answer "what did
+  compaction actually remove".
 - **Branch compare** (`POST /api/branch_compare`) — compare two alternate conversation
   branches and locate the message where they diverge.
 - **Model compare** (`POST /api/compare_models`) — show how the *same* conversation
@@ -181,6 +207,22 @@ Token counts use the tokenizer matching the loaded state's `model`:
 If `transformers` isn't installed or a tokenizer can't be fetched (offline, gated repo),
 open-weight models degrade gracefully to the labelled approximation.
 
+### Measured vs estimated counts
+
+The app's job is to be precise about context, so it distinguishes counts it *measured*
+from counts it *guessed*:
+
+- A message that arrives with a `token_count` is **measured** — that is the exporter's
+  count from the model's own tokenizer.
+- A message without one is **estimated**: the viewer counts it with whatever tokenizer it
+  could resolve for the model.
+
+Estimated blocks are drawn hatched with a dashed outline, in the main bar and in the diff
+mini-bars, and their tooltip says why. A badge above the bar states whether the whole
+state is exact (`counts_exact`), and the legend gains a measured/estimated key whenever
+it isn't. To get exact counts everywhere, re-export with a current `cv_export.py` — it
+stamps every message and records which tokenizer it used.
+
 ### Fallback multiplier
 When even the approximation isn't available, a whitespace words→tokens multiplier is used.
 - `GET /api/settings/fallback_multiplier` — current value + bounds.
@@ -199,6 +241,14 @@ When even the approximation isn't available, a whitespace words→tokens multipl
 ---
 
 ## 11. Visual analysis panels
+
+### Snapshot scrubber
+Appears only when the loaded export carries more than one snapshot (see §3). One
+thumbnail bar per step plus a slider; selecting a step shows its window bar, its totals,
+and the per-category delta against the previous step. A step that sheds tokens is flagged
+as a compaction — so compaction is something you *see happen* rather than something you
+infer from what survived.
+
 
 In addition to the main bar, the UI offers:
 
@@ -252,17 +302,28 @@ token the endpoint returns `501` and the button reports it's not set up.
 - `GET /metrics` — Prometheus metrics for the backend.
 - CI is configured in `.gitlab-ci.yml`; backend tests live in `backend/test_main.py`.
 
-### File access scope (`ALLOWED_PATHS`)
+### File access scope (`CV_ALLOW_LOCAL_PATHS`, `CV_LOCAL_ROOT`)
 
-`POST /api/load` reads a server-side `state.json`. The `ALLOWED_PATHS` environment
-variable controls which directories the loader may read from; any path outside them is
-rejected with `403`. It **defaults to the `context_window/` project directory**, so a
-default deployment can only read this project's own files (sample states, `logs/`,
-states you place here) — not sibling projects. Set `ALLOWED_PATHS` to a comma-separated
-list of directories to broaden it (e.g. `ALLOWED_PATHS=/home/john/fable5` for the whole
-workspace); whatever you list becomes readable through the loader. The effective
-allowlist is logged at startup. The dev script binds to `127.0.0.1` by default — set
-`HOST=0.0.0.0` to expose it on the LAN deliberately.
+The default way to load a state is to **upload it**: drop a `state.json` onto the page or
+use the file picker, and the browser posts its contents to `/api/load_content`. The
+server reads nothing off its own filesystem, so there is no path to point anywhere.
+
+Asking the server to open a path is opt-in, because that is a file-read primitive as soon
+as anyone but you can reach the port:
+
+- `CV_ALLOW_LOCAL_PATHS=1` enables it. Unset (the default), `/api/load`,
+  `/api/load_stream`, `/api/precheck`, `/api/diff` and the watchers all refuse a path with
+  `403` and tell you to upload instead, and the UI hides the path box entirely.
+- `CV_LOCAL_ROOT` is the directory the loader may read when enabled (comma-separated for
+  several; `ALLOWED_PATHS` is the legacy name for the same setting). It defaults to the
+  `context_window/` project directory.
+- Paths are resolved through symlinks before they are checked, so `..` traversal, an
+  absolute path elsewhere, a symlink inside the root pointing out, and a symlinked
+  subdirectory are all rejected.
+
+The effective configuration is logged at startup and reported by `GET /api/health`. The
+backend binds `127.0.0.1` by default; set `HOST=0.0.0.0` to expose it on the LAN
+deliberately.
 
 ---
 
@@ -298,6 +359,7 @@ allowlist is logged at startup. The dev script binds to `127.0.0.1` by default �
 | POST | `/api/export_notion` | Export to Notion |
 | POST | `/api/export_slack` | Export to Slack |
 | POST | `/api/file_as_bug` | Prefilled Linear/Jira ticket |
+| GET | `/api/snapshots` | Per-snapshot summaries + step deltas |
 | GET | `/api/replay/{step}` | Snapshot of messages[0..step] |
 | GET/PUT | `/api/annotations` | Read/write annotations |
 | GET | `/api/sibling_runs` | Discover related state.json files |
