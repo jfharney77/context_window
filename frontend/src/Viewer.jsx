@@ -184,6 +184,11 @@ export default function Viewer({
   const [replaySpeed, setReplaySpeed] = useState(1)
   const [replayState, setReplayState] = useState(null)
   const [dragOver, setDragOver] = useState(false)
+  // Whether the backend will read a server-side path at all. Off by default
+  // (CV_ALLOW_LOCAL_PATHS), in which case the path box is hidden entirely rather
+  // than offered as a control that can only 403.
+  const [localPaths, setLocalPaths] = useState(null)  // null = not yet known
+  const [localRoot, setLocalRoot] = useState([])
   const dragDepth = useRef(0)
   const inputRef = useRef(null)
   const fileRef = useRef(null)
@@ -204,6 +209,21 @@ export default function Viewer({
         : null
     onPatch?.({ source: persisted })
   }
+
+  // Ask the backend once whether server-side path loading is enabled, so the
+  // loader can show upload as the only way in when it isn't.
+  useEffect(() => {
+    let cancelled = false
+    api.fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (cancelled || !d) return
+        setLocalPaths(Boolean(d.local_paths_enabled))
+        setLocalRoot(d.local_root || [])
+      })
+      .catch(() => { if (!cancelled) setLocalPaths(false) })
+    return () => { cancelled = true }
+  }, [api])
 
   // Keep the compaction preview in sync with the loaded state and the controls.
   useEffect(() => {
@@ -872,70 +892,6 @@ export default function Viewer({
           )}
         </header>
 
-        <form
-          className="loader"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (path.trim()) loadStream(path.trim())
-          }}
-        >
-          <input
-            ref={inputRef}
-            value={path}
-            onChange={(e) => setPath(e.target.value)}
-            placeholder="/absolute/path/to/state.json"
-          />
-          {recents.length > 0 && (
-            <select
-              className="recents"
-              value=""
-              onChange={(e) => {
-                const p = e.target.value
-                if (p) { setPath(p); loadStream(p) }
-              }}
-              title="Recently loaded files"
-            >
-              <option value="">Recent…</option>
-              {recents.map((p) => (
-                <option key={p} value={p}>{p}</option>
-              ))}
-            </select>
-          )}
-          <button type="submit" disabled={loading}>
-            {loading ? 'Loading…' : 'Load'}
-          </button>
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => fileRef.current?.click()}
-            disabled={loading}
-          >
-            Upload file…
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".json,application/json"
-            style={{ display: 'none' }}
-            onChange={(e) => {
-              const file = e.target.files?.[0]
-              loadFile(file)
-              e.target.value = ''
-            }}
-          />
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => {
-              const p = '/home/john/fable5/context_window/sample_state.json'
-              setPath(p)
-              loadStream(p)
-            }}
-          >
-            Load sample
-          </button>
-        </form>
-
         <div
           className={`dropzone ${dragOver ? 'dropzone-over' : ''}`}
           onDragEnter={onDragEnter}
@@ -959,6 +915,86 @@ export default function Viewer({
           </span>
           <span className="dropzone-sub">or click to browse — no need to type a path</span>
         </div>
+        {/* Lives outside the (gated) path form so the drop zone's click-to-browse
+            keeps working when server-side path loading is disabled. */}
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".json,application/json"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const file = e.target.files?.[0]
+            loadFile(file)
+            e.target.value = ''
+          }}
+        />
+
+        {localPaths !== false ? (
+          <form
+            className="loader"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (path.trim()) loadStream(path.trim())
+            }}
+          >
+            <input
+              ref={inputRef}
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              placeholder="/absolute/path/to/state.json"
+            />
+            {recents.length > 0 && (
+              <select
+                className="recents"
+                value=""
+                onChange={(e) => {
+                  const p = e.target.value
+                  if (p) { setPath(p); loadStream(p) }
+                }}
+                title="Recently loaded files"
+              >
+                <option value="">Recent…</option>
+                {recents.map((p) => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </select>
+            )}
+            <button type="submit" disabled={loading}>
+              {loading ? 'Loading…' : 'Load'}
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => fileRef.current?.click()}
+              disabled={loading}
+            >
+              Upload file…
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                const p = '/home/john/fable5/context_window/sample_state.json'
+                setPath(p)
+                loadStream(p)
+              }}
+            >
+              Load sample
+            </button>
+          </form>
+        ) : (
+          <p className="loader-note">
+            This viewer does not read files off the server. Drop a{' '}
+            <code>state.json</code> above, or restart the backend with{' '}
+            <code>CV_ALLOW_LOCAL_PATHS=1</code> to load by path.
+          </p>
+        )}
+
+        {localPaths === true && localRoot.length > 0 && (
+          <p className="loader-note">
+            Server-side loading is limited to <code>{localRoot.join(', ')}</code>.
+          </p>
+        )}
 
         {loadProgress && loadProgress.total > 0 && (
           <div className="load-progress" role="progressbar"
@@ -976,6 +1012,7 @@ export default function Viewer({
           </div>
         )}
 
+        {localPaths !== false && (
         <div className="sibling-runs">
           <button
             type="button"
@@ -1006,6 +1043,7 @@ export default function Viewer({
             </select>
           )}
         </div>
+        )}
 
         {error && <div className="error" role="alert">{error}</div>}
 

@@ -1,0 +1,81 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://context-visualizer/schema/state-v1.json",
+  "title": "Context Visualizer state.json (v1)",
+  "description": "The export contract between the /langgraph-cv skill (producer) and this viewer (consumer). Version 1 is the original unversioned shape plus the schema_version / tokenizer / counts_exact fields; a file with no schema_version is read as v1 so pre-versioning exports keep loading.",
+  "type": "object",
+  "required": ["messages"],
+  "properties": {
+    "schema_version": {
+      "description": "Major version of this contract. Absent means 1 (legacy export).",
+      "type": "integer",
+      "minimum": 1
+    },
+    "model": {
+      "description": "Model the run used; selects the viewer's tokenizer and the default window.",
+      "type": "string"
+    },
+    "context_window_tokens": {
+      "description": "The model's real context window. Read from the export rather than hardcoded per model. Producers MUST write a positive integer; an absent or non-positive value makes the viewer fall back to its per-model table rather than reject the file.",
+      "type": "integer"
+    },
+    "timestamp": {"type": "string"},
+    "tools": {"type": "array", "items": {"type": "string"}},
+    "tokenizer": {
+      "description": "Name of the tokenizer that produced the per-message token_count values.",
+      "type": "string"
+    },
+    "counts_exact": {
+      "description": "True when every message carries a count from the model's own tokenizer; false when any count was estimated.",
+      "type": "boolean"
+    },
+    "snapshots": {
+      "description": "Optional ordered snapshots of the same run, so compaction is visible as an event rather than inferred. Each snapshot carries the message list as it stood at that point.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["messages"],
+        "properties": {
+          "label": {"type": "string"},
+          "timestamp": {"type": "string"},
+          "event": {
+            "description": "What produced this snapshot, e.g. 'compaction' or 'message'.",
+            "type": "string"
+          },
+          "messages": {"type": "array", "items": {"$ref": "#/definitions/message"}}
+        }
+      }
+    },
+    "messages": {
+      "type": "array",
+      "items": {"$ref": "#/definitions/message"}
+    }
+  },
+  "definitions": {
+    "message": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "description": "system | human | ai | tool. Any other value is loaded and categorized as 'other' rather than rejected.",
+          "type": ["string", "null"]
+        },
+        "content": {"type": ["string", "null"]},
+        "tool_calls": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {"type": "string"},
+              "args": {"type": "object"}
+            }
+          }
+        },
+        "tool_name": {"type": ["string", "null"]},
+        "token_count": {
+          "description": "Exact token count for this message from the model's own tokenizer. Producers MUST write a non-negative integer; absent means the viewer estimates it locally. Deliberately left untyped here because the viewer's documented behaviour for a malformed value is to ignore it and estimate, not to reject the whole file."
+        },
+        "created_at": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

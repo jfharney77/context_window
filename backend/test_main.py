@@ -17,10 +17,20 @@ from fastapi.testclient import TestClient
 
 import main
 
+# The process-wide default (as configured by the environment), restored after
+# each test so the "disabled by default" tests see the real value.
+_real_allow_local_paths = main.ALLOW_LOCAL_PATHS
+
 
 @pytest.fixture(autouse=True)
 def _allow_tmp_paths(tmp_path):
-    """Let tests load state files from pytest's tmp directory."""
+    """Let tests load state files from pytest's tmp directory.
+
+    Server-side path loading is off by default (CV_ALLOW_LOCAL_PATHS); the suite
+    exercises that loader, so it is switched on here and the default-off contract
+    is covered by its own tests below.
+    """
+    main.ALLOW_LOCAL_PATHS = True
     main._ALLOWED_PATHS.append(tmp_path.resolve())
     # Reset rate limiter storage so limits don't carry across tests.
     if hasattr(main.app.state, "limiter"):
@@ -46,6 +56,7 @@ def _allow_tmp_paths(tmp_path):
     main._SESSIONS[main.DEFAULT_SESSION_ID] = main.Session(id=main.DEFAULT_SESSION_ID)
     yield
     main._ALLOWED_PATHS.pop()
+    main.ALLOW_LOCAL_PATHS = _real_allow_local_paths
 
 
 @pytest.fixture
@@ -2034,3 +2045,346 @@ def test_explicit_allowed_paths_opt_in_widens_scope(client):
         assert r.status_code != 403
     finally:
         main._ALLOWED_PATHS.remove(workspace)
+
+
+# --- state.json schema contract (improvement 1) -------------------------------
+
+FIXTURES = main.FIXTURE_DIR
+
+
+@pytest.mark.parametrize(
+    "fixture,expected_version",
+    [
+        # Every supported version gets a checked-in fixture that must keep loading.
+        ("state-v0-unversioned.json", main.ASSUMED_SCHEMA_VERSION),
+        ("state-v1.json", 1),
+    ],
+)
+def test_every_supported_version_fixture_loads(client, fixture, expected_version):
+    r = client.post("/api/load", json={"path": str(FIXTURES / fixture)})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["schema_version"] == expected_version
+    assert body["message_count"] > 0
+    assert body["used_tokens"] > 0
+
+
+def test_schema_json_is_checked_in_and_parses():
+    schema = main.load_schema(1)
+    assert schema is not None
+    assert schema["properties"]["schema_version"]["type"] == "integer"
+
+
+def test_missing_schema_version_is_read_as_v1(client, tmp_path):
+    r = load(client, tmp_path, {"model": "gpt-4o", "messages": [{"role": "human", "content": "hi"}]})
+    assert r.status_code == 200
+    assert r.json()["schema_version"] == main.ASSUMED_SCHEMA_VERSION
+
+
+def test_future_schema_version_is_refused_with_an_actionable_message(client, tmp_path):
+    r = load(client, tmp_path, {
+        "schema_version": main.MAX_SCHEMA_VERSION + 1,
+        "model": "gpt-4o",
+        "messages": [{"role": "human", "content": "hi"}],
+    })
+    assert r.status_code == 400
+    detail = r.json()["detail"]
+    # Names both sides and which one to upgrade -- not a blank render.
+    assert f"v{main.MAX_SCHEMA_VERSION + 1}" in detail
+    assert f"v{main.MAX_SCHEMA_VERSION}" in detail
+    assert "upgrade the Context Visualizer" in detail
+
+
+def test_too_old_schema_version_tells_the_user_to_upgrade_the_skill(client, tmp_path, monkeypatch):
+    # Simulate a viewer that has dropped v1 support.
+    monkeypatch.setattr(main, "MIN_SCHEMA_VERSION", 2)
+    monkeypatch.setattr(main, "MAX_SCHEMA_VERSION", 2)
+    r = load(client, tmp_path, {
+        "schema_version": 1,
+        "model": "gpt-4o",
+        "messages": [{"role": "human", "content": "hi"}],
+    })
+    assert r.status_code == 400
+    detail = r.json()["detail"]
+    assert "langgraph-cv" in detail and "upgrade the skill" in detail
+
+
+def test_non_numeric_schema_version_is_rejected(client, tmp_path):
+    r = load(client, tmp_path, {
+        "schema_version": "one",
+        "model": "gpt-4o",
+        "messages": [{"role": "human", "content": "hi"}],
+    })
+    assert r.status_code == 400
+    assert "schema_version" in r.json()["detail"]
+
+
+def test_schema_version_check_also_guards_the_streaming_loader(client, tmp_path):
+    path = write_state(tmp_path, {
+        "schema_version": main.MAX_SCHEMA_VERSION + 1,
+        "model": "gpt-4o",
+        "messages": [{"role": "human", "content": "hi"}],
+    })
+    with client.stream("GET", f"/api/load_stream?path={path}") as r:
+        body = r.read().decode()
+    assert '"type": "error"' in body
+    assert "upgrade the Context Visualizer" in body
+
+
+def test_exporter_writes_the_current_schema_version(tmp_path):
+    import sys
+
+    sys.path.insert(0, str(main._PROJECT_DIR))
+    import cv_export
+
+    out = tmp_path / "exported.json"
+    state = cv_export.export_state(
+        [{"role": "human", "content": "hello world"}], out, model="gpt-4o",
+    )
+    assert state["schema_version"] == main.CURRENT_SCHEMA_VERSION
+    assert main.MIN_SCHEMA_VERSION <= state["schema_version"] <= main.MAX_SCHEMA_VERSION
+
+
+# --- local path confinement (improvement 2) -----------------------------------
+
+def test_local_path_loading_is_disabled_by_default(client, tmp_path, monkeypatch):
+    """The default configuration cannot read *any* file off the filesystem."""
+    monkeypatch.setattr(main, "ALLOW_LOCAL_PATHS", False)
+    state = {"model": "gpt-4o", "messages": [{"role": "human", "content": "hi"}]}
+    inside = tmp_path / "state.json"
+    inside.write_text(json.dumps(state))
+    r = client.post("/api/load", json={"path": str(inside)})
+    assert r.status_code == 403
+    assert "Upload" in r.json()["detail"]
+
+
+def test_upload_still_works_when_local_paths_are_disabled(client, monkeypatch):
+    monkeypatch.setattr(main, "ALLOW_LOCAL_PATHS", False)
+    state = {"model": "gpt-4o", "messages": [{"role": "human", "content": "hi"}]}
+    r = client.post("/api/load_content", json={"text": json.dumps(state)})
+    assert r.status_code == 200
+    assert r.json()["message_count"] == 1
+
+
+def test_health_advertises_whether_local_paths_are_enabled(client, monkeypatch):
+    monkeypatch.setattr(main, "ALLOW_LOCAL_PATHS", False)
+    assert client.get("/api/health").json()["local_paths_enabled"] is False
+    monkeypatch.setattr(main, "ALLOW_LOCAL_PATHS", True)
+    assert client.get("/api/health").json()["local_paths_enabled"] is True
+
+
+def test_dotdot_traversal_out_of_the_root_is_refused(client, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "secret.json"
+    outside.write_text(json.dumps({"model": "x", "messages": []}))
+    monkeypatch.setattr(main, "_ALLOWED_PATHS", [root.resolve()])
+    escape = root / ".." / "secret.json"
+    r = client.post("/api/load", json={"path": str(escape)})
+    assert r.status_code == 403
+    assert "not within allowed" in r.json()["detail"]
+
+
+def test_absolute_path_outside_the_root_is_refused(client, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    monkeypatch.setattr(main, "_ALLOWED_PATHS", [root.resolve()])
+    r = client.post("/api/load", json={"path": "/etc/passwd"})
+    assert r.status_code == 403
+
+
+def test_symlink_inside_the_root_pointing_out_is_refused(client, tmp_path, monkeypatch):
+    """A symlink is judged by where its bytes come from, not where it sits."""
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret.json"
+    secret.write_text(json.dumps({"model": "x", "messages": [{"role": "human", "content": "leak"}]}))
+    link = root / "innocent.json"
+    link.symlink_to(secret)
+    monkeypatch.setattr(main, "_ALLOWED_PATHS", [root.resolve()])
+    r = client.post("/api/load", json={"path": str(link)})
+    assert r.status_code == 403
+    assert "not within allowed" in r.json()["detail"]
+
+
+def test_symlinked_directory_inside_the_root_is_refused(client, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.json").write_text(json.dumps({"model": "x", "messages": []}))
+    (root / "away").symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(main, "_ALLOWED_PATHS", [root.resolve()])
+    r = client.post("/api/load", json={"path": str(root / "away" / "secret.json")})
+    assert r.status_code == 403
+
+
+def test_a_symlinked_root_still_accepts_its_own_files(client, tmp_path, monkeypatch):
+    """Confinement must not break when the configured root is itself a symlink."""
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "state.json").write_text(json.dumps({
+        "model": "gpt-4o", "messages": [{"role": "human", "content": "hi"}],
+    }))
+    link_root = tmp_path / "linked"
+    link_root.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(main, "_ALLOWED_PATHS", [link_root])
+    r = client.post("/api/load", json={"path": str(link_root / "state.json")})
+    assert r.status_code == 200
+
+
+def test_file_inside_the_root_is_allowed(client, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "nested").mkdir()
+    p = root / "nested" / "state.json"
+    p.write_text(json.dumps({"model": "gpt-4o", "messages": [{"role": "human", "content": "hi"}]}))
+    monkeypatch.setattr(main, "_ALLOWED_PATHS", [root.resolve()])
+    assert client.post("/api/load", json={"path": str(p)}).status_code == 200
+
+
+def test_sibling_directory_prefix_is_not_treated_as_inside(client, tmp_path, monkeypatch):
+    """/tmp/root-evil must not pass a prefix test against /tmp/root."""
+    root = tmp_path / "root"
+    root.mkdir()
+    evil = tmp_path / "root-evil"
+    evil.mkdir()
+    (evil / "state.json").write_text(json.dumps({"model": "x", "messages": []}))
+    monkeypatch.setattr(main, "_ALLOWED_PATHS", [root.resolve()])
+    r = client.post("/api/load", json={"path": str(evil / "state.json")})
+    assert r.status_code == 403
+
+
+@pytest.mark.parametrize("endpoint", ["/api/precheck", "/api/load_stream"])
+def test_every_path_endpoint_goes_through_the_same_gate(client, endpoint, monkeypatch):
+    monkeypatch.setattr(main, "ALLOW_LOCAL_PATHS", False)
+    r = client.get(f"{endpoint}?path=/etc/passwd")
+    # load_stream reports errors in-stream; precheck as a 403.
+    assert r.status_code == 403 or "disabled" in r.text
+
+
+def test_diff_paths_are_confined_too(client, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    monkeypatch.setattr(main, "_ALLOWED_PATHS", [root.resolve()])
+    r = client.post("/api/diff", json={"path_a": "/etc/passwd", "path_b": "/etc/hosts"})
+    assert r.status_code == 403
+
+
+# --- measured vs estimated token counts (improvement 3) -----------------------
+
+def test_counts_exact_is_true_when_every_message_carries_a_count(client, tmp_path):
+    r = load(client, tmp_path, {
+        "schema_version": 1,
+        "model": "gpt-4o",
+        "tokenizer": "tiktoken:cl100k_base",
+        "counts_exact": True,
+        "messages": [
+            {"role": "human", "content": "hi", "token_count": 4},
+            {"role": "ai", "content": "hello", "token_count": 6},
+        ],
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["counts_exact"] is True
+    assert body["used_tokens"] == 10
+    assert body["export_tokenizer"] == "tiktoken:cl100k_base"
+    assert all(m["estimated"] is False for m in body["messages"])
+
+
+def test_one_missing_count_makes_the_whole_state_inexact(client, tmp_path):
+    r = load(client, tmp_path, {
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "human", "content": "hi", "token_count": 4},
+            {"role": "ai", "content": "hello"},
+        ],
+    })
+    body = r.json()
+    assert body["counts_exact"] is False
+    assert body["estimated_message_count"] == 1
+    assert body["messages"][1]["estimated"] is True
+
+
+def test_exporter_declaring_inexact_counts_is_believed(client, tmp_path):
+    """An exporter that only had a whitespace estimate says so; we don't overrule it."""
+    r = load(client, tmp_path, {
+        "schema_version": 1,
+        "model": "some-private-model",
+        "tokenizer": "whitespace-estimate",
+        "counts_exact": False,
+        "messages": [{"role": "human", "content": "hi", "token_count": 4}],
+    })
+    body = r.json()
+    assert body["counts_exact"] is False
+    assert body["export_tokenizer"] == "whitespace-estimate"
+
+
+def test_window_size_is_read_from_the_export_not_the_model_table(client, tmp_path):
+    """A deployment that shortened the window must be drawn against *its* window."""
+    r = load(client, tmp_path, {
+        "model": "qwen2.5",  # table says 32768
+        "context_window_tokens": 8192,
+        "messages": [{"role": "human", "content": "hi", "token_count": 4}],
+    })
+    assert r.json()["context_window_tokens"] == 8192
+
+
+def test_window_falls_back_to_the_model_table_when_absent(client, tmp_path):
+    r = load(client, tmp_path, {
+        "model": "qwen2.5",
+        "messages": [{"role": "human", "content": "hi", "token_count": 4}],
+    })
+    assert r.json()["context_window_tokens"] == 32_768
+
+
+def test_unusable_window_value_falls_back_rather_than_dividing_by_zero(client, tmp_path):
+    r = load(client, tmp_path, {
+        "model": "gpt-4o",
+        "context_window_tokens": 0,
+        "messages": [{"role": "human", "content": "hi", "token_count": 4}],
+    })
+    body = r.json()
+    assert body["context_window_tokens"] == 128_000
+    assert body["free_tokens"] == 128_000 - body["used_tokens"]
+
+
+def test_exporter_records_its_tokenizer_and_per_message_counts(tmp_path):
+    import sys
+
+    sys.path.insert(0, str(main._PROJECT_DIR))
+    import cv_export
+
+    state = cv_export.export_state(
+        [{"role": "human", "content": "hello world"}, {"role": "ai", "content": "hi there"}],
+        tmp_path / "s.json",
+        model="gpt-4o",
+    )
+    assert state["tokenizer"]
+    assert state["counts_exact"] is True  # tiktoken is exact for a GPT model
+    assert all(isinstance(m["token_count"], int) for m in state["messages"])
+
+
+def test_exported_state_round_trips_as_exact(client, tmp_path):
+    import sys
+
+    sys.path.insert(0, str(main._PROJECT_DIR))
+    import cv_export
+
+    out = tmp_path / "roundtrip.json"
+    cv_export.export_state(
+        [{"role": "human", "content": "hello world"}], out, model="gpt-4o",
+    )
+    r = client.post("/api/load", json={"path": str(out)})
+    assert r.status_code == 200
+    assert r.json()["counts_exact"] is True
+
+
+def test_v1_fixture_is_exact_and_legacy_fixture_is_not(client):
+    exact = client.post("/api/load", json={"path": str(FIXTURES / "state-v1.json")}).json()
+    legacy = client.post("/api/load", json={"path": str(FIXTURES / "state-v0-unversioned.json")}).json()
+    assert exact["counts_exact"] is True
+    assert legacy["counts_exact"] is False
+    assert legacy["estimated_message_count"] == legacy["message_count"]

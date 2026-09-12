@@ -24,3 +24,21 @@ export function segWidth(tokens, windowTokens) {
   if (!windowTokens) return '0%'
   return `${(100 * tokens) / windowTokens}%`
 }
+
+// Diagonal hatch laid over a segment's own colour to mark a token count this
+// viewer *estimated* rather than measured. The app's whole job is to be precise
+// about context, so an approximate block has to look approximate — a solid bar
+// and a hatched bar must never be mistaken for each other.
+export const HATCH =
+  'repeating-linear-gradient(45deg, rgba(255,255,255,0.45) 0 4px, rgba(0,0,0,0) 4px 8px)'
+
+// Compose a segment background: hatched when the count is estimated, plain
+// otherwise. `base` may itself be a gradient (e.g. the density overlay).
+export function segBackground(base, estimated) {
+  return estimated ? `${HATCH}, ${base}` : base
+}
+
+// Tooltip suffix explaining why a block is hatched.
+export const ESTIMATED_HINT =
+  '\n⚠ Estimated — this message carried no token count from the exporter, so the ' +
+  'viewer counted it with its own tokenizer.'

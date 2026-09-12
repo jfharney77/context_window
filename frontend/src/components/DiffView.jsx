@@ -1,5 +1,5 @@
 import { useState, useRef } from 'react'
-import { CATEGORY_META, fmt, segWidth } from '../shared'
+import { CATEGORY_META, fmt, segWidth, segBackground, ESTIMATED_HINT } from '../shared'
 
 function MiniBar({ state }) {
     const window_ = state.context_window_tokens ?? 0
@@ -9,12 +9,15 @@ function MiniBar({ state }) {
                 {state.messages.map((m) => (
                     <div
                         key={m.index}
-                        className="seg"
+                        className={`seg${m.estimated ? ' seg-estimated' : ''}`}
                         style={{
                             width: segWidth(m.tokens, window_),
-                            background: CATEGORY_META[m.category]?.color ?? '#6b7280',
+                            background: segBackground(
+                                CATEGORY_META[m.category]?.color ?? '#6b7280',
+                                m.estimated,
+                            ),
                         }}
-                        title={`#${m.index} ${m.role} — ${fmt(m.tokens)} tokens\n${m.preview}`}
+                        title={`#${m.index} ${m.role} — ${fmt(m.tokens)} tokens\n${m.preview}${m.estimated ? ESTIMATED_HINT : ''}`}
                     />
                 ))}
                 <div

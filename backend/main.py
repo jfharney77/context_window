@@ -78,15 +78,30 @@ STATE_SIZE_WARN_BYTES: int = int(os.environ.get("STATE_SIZE_WARN_BYTES", str(10 
 STATE_PARSE_BYTES_PER_SEC: float = max(
     1.0, float(os.environ.get("STATE_PARSE_BYTES_PER_SEC", str(8 * 1024 * 1024)))
 )
+# --- Local file reading (off by default) -------------------------------------
+# Uploading a state.json from the browser is the primary and default path. Asking
+# the *server* to read an absolute path off its own filesystem is a file-read
+# primitive the moment this is reachable by anyone but the operator, so it is
+# opt-in: set CV_ALLOW_LOCAL_PATHS=1 (and, ideally, CV_LOCAL_ROOT) to enable it.
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+ALLOW_LOCAL_PATHS: bool = _env_flag("CV_ALLOW_LOCAL_PATHS", False)
+# The single directory a local-path load may read from, when enabled. Defaults to
+# this project's own directory so even a misconfigured opt-in can only reach the
+# viewer's own sample states — not sibling projects, not $HOME. ALLOWED_PATHS is
+# kept as a comma-separated legacy alias (it predates CV_LOCAL_ROOT).
+_PROJECT_DIR: Path = Path(__file__).resolve().parent.parent  # context_window/
 _ALLOWED_PATHS: list[Path] = [
-    Path(p).resolve()
-    for p in os.environ.get(
-        "ALLOWED_PATHS",
-        # Default to this project's own directory (context_window/) so a default
-        # deployment can only read its own sample states / logs / user-placed
-        # files — NOT sibling projects under the fable5 workspace root. Operators
-        # who need to load states from elsewhere opt in by setting ALLOWED_PATHS.
-        str(Path(__file__).resolve().parent.parent),  # context_window project root
+    Path(p).expanduser().resolve()
+    for p in (
+        os.environ.get("CV_LOCAL_ROOT")
+        or os.environ.get("ALLOWED_PATHS")
+        or str(_PROJECT_DIR)
     ).split(",")
     if p.strip()
 ]
@@ -311,8 +326,16 @@ def _log_allowed_paths() -> None:
     """Log the effective file-read scope so an operator can see exactly which
     directories the loader may read (whether broadened via ALLOWED_PATHS or left
     at the project-directory default)."""
+    if not ALLOW_LOCAL_PATHS:
+        audit_log.info(
+            "Server-side file loading is DISABLED (CV_ALLOW_LOCAL_PATHS unset); "
+            "state files can only arrive by upload."
+        )
+        return
     scope = ", ".join(str(p) for p in _ALLOWED_PATHS) or "(none)"
-    audit_log.info("File loader allowed paths (ALLOWED_PATHS scope): %s", scope)
+    audit_log.info(
+        "Server-side file loading is ENABLED; confined to CV_LOCAL_ROOT: %s", scope
+    )
 
 app.add_middleware(
     CORSMiddleware,
@@ -369,18 +392,40 @@ def _verify_api_key(
 
 # --- Path traversal protection ------------------------------------------------
 def _validate_path(raw: str) -> Path:
-    """Resolve a user-supplied path and verify it falls within ALLOWED_PATHS.
+    """Resolve a user-supplied path and confine it to the configured local root.
 
-    Raises HTTPException 403 if the path escapes the allowed tree.
+    Two gates, in order:
+
+    1. Local-path loading must be enabled (``CV_ALLOW_LOCAL_PATHS=1``). When it
+       isn't — the default — no path reaches the filesystem at all and the caller
+       is told to upload the file instead.
+    2. The path, fully resolved, must live inside one of ``_ALLOWED_PATHS``.
+       Resolution is symlink-following (``Path.resolve``) and both sides are
+       resolved, so ``..`` traversal, an absolute path elsewhere, and a symlink
+       *inside* the root whose target is outside it are all rejected — what
+       matters is where the bytes actually come from, not what the path spells.
+
+    Raises HTTPException 403 in either case.
     """
-    target = Path(raw).expanduser().resolve()
+    if not ALLOW_LOCAL_PATHS:
+        raise HTTPException(
+            403,
+            "Server-side file loading is disabled. Upload the state.json from the "
+            "page instead, or start the backend with CV_ALLOW_LOCAL_PATHS=1 and "
+            "CV_LOCAL_ROOT set to the directory holding your exports.",
+        )
+    if not isinstance(raw, str) or not raw.strip():
+        raise HTTPException(403, "No path given")
+    if "\x00" in raw:
+        raise HTTPException(403, "Path contains a null byte")
+    # strict=False so a not-yet-existing file still resolves (the caller reports
+    # the 404); every existing component, including symlinks, is followed.
+    target = Path(raw).expanduser().resolve(strict=False)
     for allowed in _ALLOWED_PATHS:
-        try:
-            target.relative_to(allowed)
+        root = allowed.resolve(strict=False)
+        if target == root or root in target.parents:
             return target
-        except ValueError:
-            continue
-    raise HTTPException(403, f"Path not within allowed directories")
+    raise HTTPException(403, "Path not within allowed directories")
 
 
 def _size_precheck(size_bytes: int, *, filename: str | None = None) -> dict:
@@ -563,6 +608,128 @@ _SIBLING_SCAN: list[tuple[Path, str]] = [
     (_PROJECT_ROOT / "sim_digrading", "state.json"),
     (_PROJECT_ROOT / "sim_digrading" / "runs", "*.json"),
 ]
+
+
+# --- state.json schema contract ----------------------------------------------
+# The entire input to this app is a file format produced elsewhere (the
+# /langgraph-cv skill) and consumed by more than one project, so the contract is
+# versioned and checked in under backend/schema/. A producer and a consumer can
+# then move independently: a file declaring a version this viewer doesn't support
+# gets a specific, actionable message instead of a blank render.
+SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
+FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures"
+# Versions this viewer can read, inclusive. Bump MAX when a new shape is
+# supported, MIN when support for an old one is dropped.
+MIN_SCHEMA_VERSION = 1
+MAX_SCHEMA_VERSION = 1
+# Written into new exports by cv_export.export_state.
+CURRENT_SCHEMA_VERSION = 1
+# A file with no ``schema_version`` predates versioning; it is read as v1 rather
+# than rejected, so every export written before this change keeps loading.
+ASSUMED_SCHEMA_VERSION = 1
+
+try:
+    import jsonschema as _jsonschema
+except ImportError:  # optional — structural checks fall back to validate_messages
+    _jsonschema = None
+
+
+@functools.lru_cache(maxsize=8)
+def load_schema(version: int) -> dict | None:
+    """Return the checked-in JSON Schema for ``version``, or None if absent."""
+    path = SCHEMA_DIR / f"state-v{version}.json"
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def state_schema_version(raw: dict) -> int:
+    """The declared ``schema_version``, or ASSUMED_SCHEMA_VERSION when absent.
+
+    A non-integer value is a broken export, not a legacy one, so it is rejected
+    rather than silently assumed.
+    """
+    declared = raw.get("schema_version")
+    if declared is None:
+        return ASSUMED_SCHEMA_VERSION
+    if isinstance(declared, bool) or not isinstance(declared, (int, float)):
+        raise HTTPException(
+            400,
+            f"state.json has a non-numeric 'schema_version' ({declared!r}); "
+            f"this viewer reads versions {MIN_SCHEMA_VERSION}-{MAX_SCHEMA_VERSION}.",
+        )
+    if isinstance(declared, float) and not declared.is_integer():
+        raise HTTPException(
+            400,
+            f"state.json 'schema_version' must be a whole number, got {declared}.",
+        )
+    return int(declared)
+
+
+def check_schema_version(raw: dict) -> int:
+    """Verify the file's contract version, raising an actionable 400 on mismatch.
+
+    Names both sides of the mismatch and which one to upgrade, so a user who
+    updated one half of the pair (the skill or the viewer) is told exactly that
+    rather than being shown an empty window.
+    """
+    version = state_schema_version(raw)
+    if version < MIN_SCHEMA_VERSION:
+        raise HTTPException(
+            400,
+            f"This state.json was exported by langgraph-cv schema v{version}, "
+            f"but this viewer expects v{MIN_SCHEMA_VERSION}"
+            + (f"-v{MAX_SCHEMA_VERSION}" if MAX_SCHEMA_VERSION != MIN_SCHEMA_VERSION else "")
+            + " — upgrade the skill (~/.claude/skills/langgraph-cv/) and re-export.",
+        )
+    if version > MAX_SCHEMA_VERSION:
+        raise HTTPException(
+            400,
+            f"This state.json was exported by langgraph-cv schema v{version}, "
+            f"but this viewer only reads up to v{MAX_SCHEMA_VERSION} — upgrade the "
+            "Context Visualizer (git pull in context_window/), or re-export with "
+            f"a langgraph-cv that writes v{MAX_SCHEMA_VERSION}.",
+        )
+    return version
+
+
+def validate_against_schema(raw: dict, version: int) -> None:
+    """Structurally validate ``raw`` against the checked-in schema for ``version``.
+
+    A no-op when ``jsonschema`` isn't installed or the schema file is missing —
+    ``validate_messages`` still catches the shapes that would crash the parse, so
+    the dependency stays optional.
+    """
+    if _jsonschema is None:
+        return
+    schema = load_schema(version)
+    if schema is None:
+        return
+    try:
+        _jsonschema.validate(raw, schema)
+    except _jsonschema.ValidationError as e:  # type: ignore[attr-defined]
+        where = ".".join(str(p) for p in e.absolute_path) or "<root>"
+        raise HTTPException(
+            400,
+            f"state.json does not match schema v{version} at {where}: {e.message}",
+        )
+
+
+def validate_state_contract(raw) -> int:
+    """Full front-door check for a parsed state file: type, version, structure.
+
+    Returns the effective schema version. Shared by both loader paths so the
+    blocking and streaming loaders enforce exactly the same contract.
+    """
+    if not isinstance(raw, dict):
+        raise HTTPException(400, f"state.json must be a JSON object, got {type(raw).__name__}")
+    version = check_schema_version(raw)
+    if "messages" not in raw:
+        raise HTTPException(400, "state.json has no 'messages' key")
+    validate_messages(raw["messages"])
+    validate_against_schema(raw, version)
+    return version
 
 
 class LoadRequest(BaseModel):
@@ -806,6 +973,48 @@ def authoritative_tokens(msg: dict) -> int | None:
     return None
 
 
+def state_window(raw: dict) -> int:
+    """The context window this state should be drawn against.
+
+    Read from the export first — the exporter knows the real window the run had,
+    including a deployment that shortened it — and only fall back to the
+    per-model table (and then 128k) when the file doesn't say. A zero or
+    otherwise unusable value is treated as "didn't say" rather than dividing the
+    whole bar by zero.
+    """
+    declared = raw.get("context_window_tokens")
+    if isinstance(declared, bool):
+        declared = None
+    if isinstance(declared, (int, float)) and declared > 0:
+        return int(declared)
+    return default_context_window(raw.get("model", "") or "")
+
+
+def state_counts_exact(raw: dict, estimated_count: int) -> bool:
+    """Whether every token count in this state is measured rather than estimated.
+
+    True requires both halves: no message fell back to local estimation *and* the
+    exporter didn't tell us its own counts were approximate (``counts_exact:
+    false``, which it sets when it had no real tokenizer for the model).
+    """
+    if estimated_count > 0:
+        return False
+    return raw.get("counts_exact") is not False
+
+
+def state_snapshots(raw: dict) -> list[dict]:
+    """The export's ordered snapshots, or [] when it carries only a final state.
+
+    A snapshot is ``{label?, timestamp?, event?, messages}`` — the message list as
+    it stood at that point — so an event that *removes* messages (compaction) is
+    visible as a step rather than inferred from the survivors.
+    """
+    snaps = raw.get("snapshots")
+    if not isinstance(snaps, list):
+        return []
+    return [s for s in snaps if isinstance(s, dict) and isinstance(s.get("messages"), list)]
+
+
 def _build_summary(raw, snapshots: "dict | None" = None) -> tuple[dict, list[dict], "Tokenizer"]:
     """Validate + tokenize a parsed state.json without touching global state.
 
@@ -822,13 +1031,10 @@ def _build_summary(raw, snapshots: "dict | None" = None) -> tuple[dict, list[dic
     throwaway store, so the build always full-encodes and never leaks across
     callers.
     """
-    if not isinstance(raw, dict):
-        raise HTTPException(400, f"state.json must be a JSON object, got {type(raw).__name__}")
-    if "messages" not in raw:
-        raise HTTPException(400, "state.json has no 'messages' key")
-    # Validate every message up front so a malformed entry yields a clear 400
-    # instead of crashing mid-parse (and without clobbering loaded state).
-    validate_messages(raw["messages"])
+    # Validate the contract (version + structure + every message) up front so a
+    # malformed or wrong-version file yields a clear 400 instead of crashing
+    # mid-parse (and without clobbering loaded state).
+    schema_version = validate_state_contract(raw)
 
     # Pick the tokenizer that matches this state's model before counting.
     tok = resolve_tokenizer(raw.get("model", ""))
@@ -917,7 +1123,8 @@ def _build_summary(raw, snapshots: "dict | None" = None) -> tuple[dict, list[dic
         summaries.append(entry)
 
     store[tok.name] = next_snapshot
-    window = raw.get("context_window_tokens", 128_000)
+    window = state_window(raw)
+    counts_exact = state_counts_exact(raw, estimated_count)
     summary = {
         "model": raw.get("model", "unknown"),
         "timestamp": raw.get("timestamp"),
@@ -929,6 +1136,18 @@ def _build_summary(raw, snapshots: "dict | None" = None) -> tuple[dict, list[dic
         "totals_by_category": totals,
         "tokenizer": tok.name,
         "tokenizer_approximate": tok.approximate,
+        # Which contract the file declared (or was assumed to be), so the UI can
+        # say what it is looking at and a consumer can branch on it.
+        "schema_version": schema_version,
+        # The tokenizer the *exporter* used for its own counts, when it said so.
+        "export_tokenizer": raw.get("export_tokenizer") or raw.get("tokenizer"),
+        # The headline honesty flag: True only when every block in the bar is a
+        # measured count, never an estimate. The UI hatches bars when this is
+        # False so a viewer can tell measured from estimated at a glance.
+        "counts_exact": counts_exact,
+        # How many intermediate snapshots the export carries (0 or 1 = nothing to
+        # scrub through). Drives the snapshot scrubber in the UI.
+        "snapshot_count": len(state_snapshots(raw)),
         "estimated_message_count": estimated_count,
         "message_count": len(summaries),
         "missing_token_counts": estimated_count > 0,
@@ -987,16 +1206,12 @@ def _build_summary_gen(
     callers (`_ingest_state`) drive this to ``StopIteration`` and use only the
     final ``complete`` event; streaming callers emit every event as SSE.
     """
-    if not isinstance(raw, dict):
-        raise HTTPException(400, f"state.json must be a JSON object, got {type(raw).__name__}")
-    if "messages" not in raw:
-        raise HTTPException(400, "state.json has no 'messages' key")
-    validate_messages(raw["messages"])
+    schema_version = validate_state_contract(raw)
 
     tok = resolve_tokenizer(raw.get("model", ""))
     msgs = raw["messages"]
     total = len(msgs)
-    window = raw.get("context_window_tokens", 128_000)
+    window = state_window(raw)
 
     yield {
         "type": "start",
@@ -1007,6 +1222,9 @@ def _build_summary_gen(
         "total_messages": total,
         "tokenizer": tok.name,
         "tokenizer_approximate": tok.approximate,
+        "schema_version": schema_version,
+        "export_tokenizer": raw.get("export_tokenizer") or raw.get("tokenizer"),
+        "snapshot_count": len(state_snapshots(raw)),
     }
 
     full_messages: list[dict] = []
@@ -1106,6 +1324,7 @@ def _build_summary_gen(
             batch = []
 
     store[tok.name] = next_snapshot
+    counts_exact = state_counts_exact(raw, estimated_count)
     summary = {
         "model": raw.get("model", "unknown"),
         "timestamp": raw.get("timestamp"),
@@ -1117,6 +1336,18 @@ def _build_summary_gen(
         "totals_by_category": totals,
         "tokenizer": tok.name,
         "tokenizer_approximate": tok.approximate,
+        # Which contract the file declared (or was assumed to be), so the UI can
+        # say what it is looking at and a consumer can branch on it.
+        "schema_version": schema_version,
+        # The tokenizer the *exporter* used for its own counts, when it said so.
+        "export_tokenizer": raw.get("export_tokenizer") or raw.get("tokenizer"),
+        # The headline honesty flag: True only when every block in the bar is a
+        # measured count, never an estimate. The UI hatches bars when this is
+        # False so a viewer can tell measured from estimated at a glance.
+        "counts_exact": counts_exact,
+        # How many intermediate snapshots the export carries (0 or 1 = nothing to
+        # scrub through). Drives the snapshot scrubber in the UI.
+        "snapshot_count": len(state_snapshots(raw)),
         "estimated_message_count": estimated_count,
         "message_count": len(summaries),
         "missing_token_counts": estimated_count > 0,
@@ -1186,6 +1417,11 @@ def health(session: "Session" = Depends(get_session)):
         "message_count": len(session.messages),
         "tokenizer": session.tok.name,
         "active_sessions": len(_SESSIONS),
+        # Lets the UI present upload as the only way in when server-side path
+        # loading is off (the default), instead of offering a box that 403s.
+        "local_paths_enabled": ALLOW_LOCAL_PATHS,
+        "local_root": [str(p) for p in _ALLOWED_PATHS] if ALLOW_LOCAL_PATHS else [],
+        "schema_versions_supported": list(range(MIN_SCHEMA_VERSION, MAX_SCHEMA_VERSION + 1)),
     }
 
 
@@ -3902,3 +4138,16 @@ def metrics():
     series per conversation. See `_render_prometheus` for the exposed metrics.
     """
     return PlainTextResponse(_render_prometheus(), media_type=_PROM_CONTENT_TYPE)
+
+
+if __name__ == "__main__":
+    # Bind to loopback by default: a tool that reads local files and holds a
+    # user's transcripts has no business being LAN-reachable unless someone
+    # deliberately says so (HOST=0.0.0.0).
+    import uvicorn
+
+    uvicorn.run(
+        app,
+        host=os.environ.get("HOST", "127.0.0.1"),
+        port=int(os.environ.get("PORT", "8000")),
+    )

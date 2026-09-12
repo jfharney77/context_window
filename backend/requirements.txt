@@ -5,3 +5,6 @@ slowapi>=0.1.9
 # Optional: exact local tokenizers for open-weight models (Qwen/Llama/Mistral).
 # Without it, those models fall back to the cl100k approximation.
 transformers
+# JSON Schema validation of the state.json contract (backend/schema/).
+# Optional: without it, loading falls back to the structural message checks.
+jsonschema

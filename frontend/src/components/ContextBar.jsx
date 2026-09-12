@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react'
-import { CATEGORY_META, fmt, segWidth } from '../shared'
+import { CATEGORY_META, fmt, segWidth, segBackground, ESTIMATED_HINT } from '../shared'
 
 // Green (cheap) → amber → red (dense) on a 0..1 normalized scale.
 // Mirrors the standalone TokenDensityHeatmap ramp so both views use the same
@@ -52,6 +52,27 @@ export default function ContextBar({ state, selected, onSelect, roleTheme, annot
         or use <kbd>←</kbd>/<kbd>→</kbd> to step.
         Annotated blocks show a small dot.
       </p>
+      <div className={`counts-badge ${state.counts_exact ? 'counts-exact' : 'counts-estimated'}`}>
+        {state.counts_exact ? (
+          <>
+            ✓ Measured token counts
+            {state.export_tokenizer ? <> — from <code>{state.export_tokenizer}</code></> : null}.
+            Every block below is an exact count, so the widths are exact too.
+          </>
+        ) : (
+          <>
+            ◫ Some counts are estimated — hatched blocks below were counted by this
+            viewer ({state.tokenizer}), not by the model that ran.
+            {state.estimated_message_count
+              ? ` ${state.estimated_message_count} of ${state.message_count} messages`
+              : ''}
+            {state.estimated_token_fraction
+              ? ` (~${Math.round(state.estimated_token_fraction * 100)}% of counted tokens)`
+              : ''}
+            . Re-export with a current langgraph-cv to get exact counts.
+          </>
+        )}
+      </div>
       {state.tokenizer_approximate && (
         <div className="approx-badge" title={state.tokenizer}>
           ⚠ Approximate token counts — {state.tokenizer}. This model has no public local
@@ -84,21 +105,24 @@ export default function ContextBar({ state, selected, onSelect, roleTheme, annot
           const base = catColor(m.category)
           // Overlay: top 60% = category colour, bottom 40% = density heat colour.
           // Only applied when overlay is on AND the message has char_count data.
-          const bg = info
+          const plain = info
             ? `linear-gradient(to bottom, ${base} 60%, ${heatColor(info.frac)} 60%)`
             : base
+          // Estimated blocks are hatched so measured and guessed tokens can never
+          // be confused for one another at a glance.
+          const bg = segBackground(plain, m.estimated)
           const densityHint = info
             ? `; density ${info.density.toFixed(3)} tok/char`
             : ''
           const hasNote = Boolean(annotations[m.index])
-          const label = `Message ${m.index}, ${m.role}${m.tool_name ? ` (${m.tool_name})` : ''}, ${fmt(m.tokens)} tokens${densityHint}${hasNote ? ', has note' : ''}${selected?.index === m.index ? ', selected' : ''}`
+          const label = `Message ${m.index}, ${m.role}${m.tool_name ? ` (${m.tool_name})` : ''}, ${fmt(m.tokens)} ${m.estimated ? 'estimated' : 'measured'} tokens${densityHint}${hasNote ? ', has note' : ''}${selected?.index === m.index ? ', selected' : ''}`
           return (
             <div
               key={m.index}
               role="button"
-              className={`seg ${selected?.index === m.index ? 'active' : ''}${hasNote ? ' seg-annotated' : ''}`}
+              className={`seg ${selected?.index === m.index ? 'active' : ''}${hasNote ? ' seg-annotated' : ''}${m.estimated ? ' seg-estimated' : ''}`}
               style={{ width: segWidth(m.tokens, window_), background: bg }}
-              title={`#${m.index} ${m.role}${m.tool_name ? ` (${m.tool_name})` : ''} — ${fmt(m.tokens)} tokens${densityHint ? densityHint.replace('; density', '\nDensity:') : ''}\n${m.preview}${hasNote ? `\n📝 ${annotations[m.index]}` : ''}`}
+              title={`#${m.index} ${m.role}${m.tool_name ? ` (${m.tool_name})` : ''} — ${fmt(m.tokens)} tokens${densityHint ? densityHint.replace('; density', '\nDensity:') : ''}\n${m.preview}${hasNote ? `\n📝 ${annotations[m.index]}` : ''}${m.estimated ? ESTIMATED_HINT : ''}`}
               aria-label={label}
               aria-pressed={selected?.index === m.index}
               tabIndex={0}
@@ -133,6 +157,23 @@ export default function ContextBar({ state, selected, onSelect, roleTheme, annot
           )
         })}
       </div>
+
+      {!state.counts_exact && (
+        <div className="legend legend-hatch-key">
+          <span className="legend-item" data-tooltip="This block's token count came from the exporter — it is what the model actually saw.">
+            <span className="swatch" style={{ background: '#6b7280' }} aria-hidden="true" />
+            Measured
+          </span>
+          <span className="legend-item" data-tooltip="This block's token count was estimated by the viewer's tokenizer because the export carried none.">
+            <span
+              className="swatch swatch-hatched"
+              style={{ background: segBackground('#6b7280', true) }}
+              aria-hidden="true"
+            />
+            Estimated
+          </span>
+        </div>
+      )}
 
       <div className="density-overlay-controls">
         <label className="density-overlay-toggle">

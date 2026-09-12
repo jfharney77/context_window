@@ -1,0 +1,148 @@
+{
+  "schema_version": 1,
+  "model": "gpt-4o",
+  "context_window_tokens": 128000,
+  "timestamp": "2026-02-02T14:30:00",
+  "tools": [
+    "web_search"
+  ],
+  "tokenizer": "tiktoken:cl100k_base",
+  "counts_exact": true,
+  "snapshots": [
+    {
+      "label": "after tool result",
+      "timestamp": "2026-02-02T14:29:10",
+      "event": "message",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a research assistant. Cite sources and stay concise.",
+          "token_count": 13
+        },
+        {
+          "role": "human",
+          "content": "Summarize the state of small modular reactors in 2026.",
+          "token_count": 14
+        },
+        {
+          "role": "ai",
+          "content": "Searching for current sources.",
+          "tool_calls": [
+            {
+              "name": "web_search",
+              "args": {
+                "query": "SMR deployments 2026"
+              }
+            }
+          ],
+          "token_count": 18
+        },
+        {
+          "role": "tool",
+          "tool_name": "web_search",
+          "content": "Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. ",
+          "token_count": 73
+        }
+      ]
+    },
+    {
+      "label": "after compaction",
+      "timestamp": "2026-02-02T14:29:50",
+      "event": "compaction",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a research assistant. Cite sources and stay concise.",
+          "token_count": 13
+        },
+        {
+          "role": "human",
+          "content": "[summary of 3 earlier turns] Searched SMR status; four designs on grid.",
+          "token_count": 20
+        },
+        {
+          "role": "ai",
+          "content": "Four designs reached grid connection in 2026; here is the summary. Four designs reached grid connection in 2026; here is the summary. Four designs reached grid connection in 2026; here is the summary. Four designs reached grid connection in 2026; here is the summary. ",
+          "token_count": 61
+        }
+      ]
+    },
+    {
+      "label": "final",
+      "timestamp": "2026-02-02T14:30:00",
+      "event": "message",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a research assistant. Cite sources and stay concise.",
+          "token_count": 13
+        },
+        {
+          "role": "human",
+          "content": "Summarize the state of small modular reactors in 2026.",
+          "token_count": 14
+        },
+        {
+          "role": "ai",
+          "content": "Searching for current sources.",
+          "tool_calls": [
+            {
+              "name": "web_search",
+              "args": {
+                "query": "SMR deployments 2026"
+              }
+            }
+          ],
+          "token_count": 18
+        },
+        {
+          "role": "tool",
+          "tool_name": "web_search",
+          "content": "Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. ",
+          "token_count": 73
+        },
+        {
+          "role": "ai",
+          "content": "Four designs reached grid connection in 2026; here is the summary. Four designs reached grid connection in 2026; here is the summary. Four designs reached grid connection in 2026; here is the summary. Four designs reached grid connection in 2026; here is the summary. ",
+          "token_count": 61
+        }
+      ]
+    }
+  ],
+  "messages": [
+    {
+      "role": "system",
+      "content": "You are a research assistant. Cite sources and stay concise.",
+      "token_count": 13
+    },
+    {
+      "role": "human",
+      "content": "Summarize the state of small modular reactors in 2026.",
+      "token_count": 14
+    },
+    {
+      "role": "ai",
+      "content": "Searching for current sources.",
+      "tool_calls": [
+        {
+          "name": "web_search",
+          "args": {
+            "query": "SMR deployments 2026"
+          }
+        }
+      ],
+      "token_count": 18
+    },
+    {
+      "role": "tool",
+      "tool_name": "web_search",
+      "content": "Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. Result 1: four SMR designs reached grid connection. ",
+      "token_count": 73
+    },
+    {
+      "role": "ai",
+      "content": "Four designs reached grid connection in 2026; here is the summary. Four designs reached grid connection in 2026; here is the summary. Four designs reached grid connection in 2026; here is the summary. Four designs reached grid connection in 2026; here is the summary. ",
+      "token_count": 61
+    }
+  ]
+}

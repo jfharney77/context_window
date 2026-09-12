@@ -4757,3 +4757,49 @@ button.primary:hover {
   font-size: 14px;
   line-height: 1;
 }
+
+/* Explanation shown under the drop zone when the backend won't read local paths
+   (the default), and the scope note when it will. */
+.loader-note {
+  margin: 0.4rem 0 0;
+  font-size: 0.85rem;
+  color: var(--muted, #6b7280);
+}
+.loader-note code {
+  font-size: 0.85em;
+}
+
+/* Measured vs estimated token counts. The bar's widths are only as trustworthy
+   as its counts, so the distinction is stated above the bar and drawn into every
+   affected block (hatching is applied inline via shared.js `segBackground`). */
+.counts-badge {
+  margin: 0.4rem 0 0.6rem;
+  padding: 0.35rem 0.6rem;
+  border-radius: 4px;
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+.counts-badge.counts-exact {
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+}
+.counts-badge.counts-estimated {
+  background: rgba(245, 158, 11, 0.12);
+  color: #f59e0b;
+}
+.counts-badge code {
+  font-size: 0.85em;
+}
+.seg-estimated {
+  /* Same dashed outline as the hatch fill, so the marking survives a colour-blind
+     palette and a screenshot at small sizes. */
+  outline: 1px dashed rgba(255, 255, 255, 0.5);
+  outline-offset: -1px;
+}
+.legend-hatch-key {
+  margin-top: 0.25rem;
+  opacity: 0.9;
+}
+.swatch-hatched {
+  border: 1px dashed rgba(255, 255, 255, 0.6);
+}
