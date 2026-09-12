@@ -11,3 +11,6 @@ __pycache__/
 node_modules/
 dist/
 logs/
+
+# Test caches
+.pytest_cache/
