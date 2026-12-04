@@ -22,10 +22,45 @@ validate-backend:
     - pip install -r requirements.txt -q
     - python -c "import main; print('Backend import OK')"
 
+test-backend:
+  stage: validate
+  image: python:3.12-slim
+  variables:
+    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+    # First run downloads the tiktoken encodings and the public Llama 3 tokenizer;
+    # cached after that so most runs need no network for them.
+    TIKTOKEN_CACHE_DIR: "$CI_PROJECT_DIR/.cache/tiktoken"
+    HF_HOME: "$CI_PROJECT_DIR/.cache/huggingface"
+  cache:
+    key:
+      files:
+        - backend/requirements.txt
+        - backend/requirements-dev.txt
+    paths:
+      - .cache/
+  script:
+    - cd backend
+    - pip install -r requirements.txt -r requirements-dev.txt -q
+    # The suite needs no secrets and must not see the app's runtime settings:
+    # project CI/CD variables override job variables, so unset them here.
+    - >-
+      unset API_KEY CV_ALLOW_LOCAL_PATHS CV_LOCAL_ROOT ALLOWED_PATHS
+      RATE_LIMIT_DEFAULT RATE_LIMIT_HEAVY MAX_CONTENT_SIZE STATE_SIZE_WARN_BYTES
+      STATE_PARSE_BYTES_PER_SEC SESSION_MAX SESSION_TTL_SECONDS
+      GIST_TOKEN NOTION_TOKEN NOTION_API_KEY NOTION_PARENT_PAGE_ID NOTION_VERSION
+      LINEAR_WORKSPACE LINEAR_TEAM LINEAR_NEW_ISSUE_URL
+      JIRA_SITE JIRA_PROJECT_ID JIRA_ISSUETYPE_ID JIRA_NEW_ISSUE_URL;
+      python -m pytest -q --junitxml=report.xml
+  artifacts:
+    when: always
+    reports:
+      junit: backend/report.xml
+    expire_in: 1 week
+
 deploy-backend:
   stage: deploy
   image: node:20
-  needs: [validate-backend]
+  needs: [validate-backend, test-backend]
   script:
     - npm install -g @railway/cli
     - railway status
@@ -36,7 +71,7 @@ deploy-backend:
 deploy-frontend:
   stage: deploy
   image: node:20
-  needs: [validate-frontend]
+  needs: [validate-frontend, test-backend]
   script:
     - npm install -g @railway/cli
     - railway status
