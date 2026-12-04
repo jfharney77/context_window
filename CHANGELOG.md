@@ -10,6 +10,16 @@ by day.
 
 ---
 
+## 2026-12-04
+
+### Backend tests gate every deploy
+
+- `.gitlab-ci.yml` gains a `test-backend` job that runs the whole pytest suite on Python 3.12
+  in every pipeline. Both Railway deploys now wait for it, so a failing test stops the release.
+- The job clears the app's own settings (`API_KEY`, `CV_LOCAL_ROOT` and the rest) before
+  running, caches pip and the tokenizer downloads, and publishes a JUnit report.
+- Spec: `specs/2026-12-04_1808_backend-tests-before-deploy.md`.
+
 ## 2026-09-11
 
 ### The `state.json` contract is versioned
